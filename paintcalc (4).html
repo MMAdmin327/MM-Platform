@@ -1,0 +1,750 @@
+<!DOCTYPE html>
+<!--
+  MINE MINERALS - PAINT CALCULATIONS (standalone, v1 2026-12-17)
+  Runs on its own in any browser. Data saves in the browser (localStorage key "mm-paint-calc-v1").
+
+  BUILD NOTES FOR THE MM PLATFORM
+  1. Add a "Paint Calculations" heading/tab next to Fabrication Control.
+  2. Per MM number: take the assemblies Eben imported into Fabrication Control for that MM and
+     pass their parts in with  MMPaintCalc.loadAssemblies({...})  (see bottom of the script), or
+     postMessage({type:'mm-paint-load', ...same object...}) if this page runs in an iframe.
+     Each part: {mark, assembly, profile, length_mm, qty, area_m2}. If area_m2 is given it is used;
+     otherwise m2 is calculated from the profile text (UB/UC/IPE/HEA, PFC, angle, SHS/RHS, CHS, plate, round bar)
+     x length x qty. Totals show per part, per zone and per MM.
+  3. User then picks the coating system (1-4 coats, product, DFT, method) and the sheet gives:
+     WFT, spreading rate, net litres, loss/waste %, litres incl. waste, thinners, base/hardener,
+     full kits to order, stock to issue vs order, and a PDF for the paint order request.
+  4. To store in Supabase instead of the browser, replace saveLocal()/queue()/remove() (marked "persistence").
+     Tables needed: paint_products, paint_stock, paint_jobs (one per MM), paint_settings.
+  Calc basis: spread m2/L = VS% x 10 / (DFT + profile loss); paint L = net L / (1 - loss), loss = method + complexity, capped.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mine Minerals Paint Calculations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#dff1f7,#06222e);--ink:light-dark(#06222e,#dff1f7);--card:light-dark(#ffffff,#0b3242);--line:light-dark(#b9d6e0,#1d4a5c);--soft:light-dark(#eef8fb,#0e3a4b);--acc:#ff2e7e;--ok:light-dark(#0f7a4a,#5fd39a);--bad:light-dark(#c2185b,#ff7aa8);--in:light-dark(#fffbe6,#123f50)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",system-ui,sans-serif;font-weight:700;line-height:1.05;margin:0}
+h1{font-size:clamp(30px,4.4vw,48px)}
+h2{font-size:22px;margin-bottom:12px}
+h3{font-size:17px;margin:18px 0 8px}
+.band{padding:clamp(18px,3vw,36px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header.band{background:var(--ink);color:var(--bg);padding-bottom:0}
+header p{margin:8px 0 18px;max-width:70ch;opacity:.85}
+nav{display:flex;gap:4px;overflow-x:auto}
+nav button{background:none;border:0;color:inherit;font:600 15px Inter,sans-serif;padding:12px 16px;min-height:44px;border-radius:10px 10px 0 0;cursor:pointer;flex:none}
+nav button[aria-selected=true]{background:var(--bg);color:var(--ink)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:16px}
+button,.btn{font:600 15px Inter,sans-serif;border-radius:10px;border:1.5px solid var(--ink);background:var(--card);color:var(--ink);padding:10px 14px;min-height:44px;cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button.sm{min-height:36px;padding:4px 10px;font-size:13px}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input,select,textarea{font:16px Inter,sans-serif;color:var(--ink);background:var(--in);border:1px solid var(--line);border-radius:8px;padding:8px 9px;width:100%;min-height:40px}
+table input,table select{font-size:15px;padding:6px;min-height:38px}
+label{display:block;font-size:13px;font-weight:600;margin-bottom:3px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{font:600 13px Inter,sans-serif;text-align:left;padding:8px 6px;border-bottom:2px solid var(--ink);white-space:nowrap;vertical-align:bottom}
+td{padding:5px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.big{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:0;background:var(--ink);color:var(--bg);border-radius:14px;overflow:hidden;margin-bottom:16px}
+.big div{padding:16px 18px;border-right:1px solid #ffffff22}
+.big b{display:block;font:700 clamp(28px,3.6vw,42px)/1.05 "Space Grotesk",sans-serif}
+.big b.acc{color:var(--acc)}
+.big span{font-size:14px;opacity:.85}
+.ok{color:var(--ok);font-weight:700}.bad{color:var(--bad);font-weight:700}
+.tag{display:inline-block;font-size:13px;font-weight:700;padding:2px 8px;border-radius:99px;border:1.5px solid currentColor;white-space:nowrap}
+.muted{opacity:.75;font-size:14px}
+.status{padding:14px 18px;border-radius:12px;font:700 18px "Space Grotesk",sans-serif;margin-top:12px}
+.status.go{background:var(--ok);color:var(--card)}.status.no{background:var(--acc);color:#fff}
+.note{font-size:14px;background:var(--soft);border-radius:10px;padding:10px 12px;margin:8px 0}
+.hide{display:none!important}
+dialog{border:0;border-radius:16px;padding:20px;max-width:min(560px,92vw);background:var(--card);color:var(--ink)}
+dialog::backdrop{background:#0008}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-weight:600;z-index:9;max-width:90vw}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band">
+ <div class="wrap">
+  <h1>Mine Minerals paint order calculator</h1>
+  <p>One sheet per Job / MM number: areas, coating system, DFTs, wastage, thinners and stock check, then a PDF for the Paint Order Request.</p>
+  <nav role="tablist" id="tabs">
+   <button role="tab" data-t="job" aria-selected="true">Calculation sheet</button>
+   <button role="tab" data-t="area" aria-selected="false">Area take-off</button>
+   <button role="tab" data-t="stock" aria-selected="false">Stock register</button>
+   <button role="tab" data-t="lib" aria-selected="false">Product library</button>
+   <button role="tab" data-t="set" aria-selected="false">Loss factors</button>
+   <button role="tab" data-t="por" aria-selected="false">POR history</button>
+  </nav>
+ </div>
+</header>
+
+<main class="band"><div class="wrap">
+ <div class="bar">
+  <select id="jobPick" aria-label="Open job" style="max-width:320px"></select>
+  <button id="newJob">New job</button>
+  <button id="dupJob">Duplicate</button>
+  <button id="delJob">Delete job</button>
+  <button id="pdfBtn" class="pri">Download PDF</button>
+  <span id="saveState" class="muted"></span>
+ </div>
+ <div id="modeNote" class="note hide"></div>
+
+ <section id="t-job">
+  <div class="card">
+   <h2>Job details</h2>
+   <div class="grid" id="jobFields"></div>
+  </div>
+  <div class="big" id="kpis"></div>
+  <div class="card">
+   <h2>1. Painted areas per zone</h2>
+   <div class="scroll"><table id="zoneT"></table></div>
+  </div>
+  <div class="card">
+   <h2>2. Coating system and paint per coat</h2>
+   <p class="muted">One line per coat. Stripe coats: set area % (usually 10 to 20). First coat on blasted steel adds the profile loss for its zone.</p>
+   <div class="scroll"><table id="coatT"></table></div>
+   <div class="bar" style="margin-top:10px"><button id="addCoat">Add coat line</button></div>
+  </div>
+  <div class="card">
+   <h2>3. Stock check and order</h2>
+   <p class="muted">Rounded up to full kits or packs. Issue from stock first, order only the shortfall. Expired stock and stock allocated to another job is not counted.</p>
+   <div class="scroll"><table id="ordT"></table></div>
+   <h3>Thinners</h3>
+   <div class="scroll"><table id="thinT"></table></div>
+  </div>
+  <div class="card">
+   <h2>4. Control checks</h2>
+   <div id="checks"></div>
+   <label style="margin-top:12px" for="stockOk">Stock physically counted and register updated by storeman</label>
+   <select id="stockOk" style="max-width:200px"><option>No</option><option>Yes</option></select>
+   <div id="overall" class="status"></div>
+  </div>
+  <div class="card">
+   <h2>5. Sign-off</h2>
+   <div class="scroll"><table id="signT"></table></div>
+  </div>
+  <div class="card">
+   <h2>6. Post-job reconciliation</h2>
+   <p class="muted">Complete after painting. Variance over +10% means over-application, poor spray set-up or a loss factor that is too low.</p>
+   <div class="scroll"><table id="recT"></table></div>
+  </div>
+ </section>
+
+ <section id="t-area" class="hide">
+  <div class="card">
+   <h2>Read the scope of work</h2>
+   <p class="muted">Attach the scope of work or the client's coating specification and the sheet reads the coating requirements out of it: the spec number and revision, the corrosivity category, the surface preparation standard and the total DFT. Nothing is applied until you say so. PDF, Word or plain text; scanned drawings cannot be read.</p>
+   <div class="grid">
+    <div><label for="sowFile">Scope of work / coating spec</label><input type="file" id="sowFile" accept=".pdf,.txt,.md,.csv,.docx"></div>
+   </div>
+   <label for="sowText" style="margin-top:10px">Or paste the wording</label>
+   <textarea id="sowText" rows="4" placeholder="Paste the coating clauses from the scope of work"></textarea>
+   <div class="bar" style="margin-top:10px"><button id="sowGo" class="pri">Read it</button><span id="sowMsg" class="muted"></span></div>
+   <div id="sowOut"></div>
+  </div>
+  <div class="card">
+   <h2>Import a parts list</h2>
+   <p class="muted">Export the bill of materials from Tekla, Advance Steel, Inventor or AutoCAD as CSV or Excel, or copy the rows and paste them below. Columns recognised: part mark, profile / description, length (mm), quantity, and area (m²) if your CAD gives it. Profiles such as 203x133x25 I, UC 152x152x23, PFC 180x75, L75x75x8, SHS 100x100x5, CHS 48.3x3 and PL10x200 are converted to painted area. Drawings themselves (PDF or DWG) cannot be read here: use the BOM export.</p>
+   <div class="grid">
+    <div><label for="impZone">Import into zone</label><select id="impZone"><option>Z1</option><option>Z2</option><option>Z3</option><option>Z4</option></select></div>
+    <div><label for="impFile">CSV or Excel file</label><input type="file" id="impFile" accept=".csv,.txt,.xlsx,.xls"></div>
+   </div>
+   <label for="impText" style="margin-top:10px">Or paste rows (with a header row)</label>
+   <textarea id="impText" rows="4" placeholder="Mark	Profile	Length	Qty"></textarea>
+   <div class="bar" style="margin-top:10px"><button id="impGo" class="pri">Import pasted rows</button><span id="impMsg" class="muted"></span></div>
+  </div>
+  <div class="card">
+   <h2>Parts and areas</h2>
+   <p class="muted">Dimensions in mm. I/H and channel: D1 depth, D2 flange, D3 web. Angle and RHS: D1 x D2. Pipe: D1 outside diameter, D3 wall. Plate: D1 width, D3 thickness. Root radii are ignored. Area per unit overrides the shape calculation.</p>
+   <div class="scroll"><table id="partT"></table></div>
+   <div class="bar" style="margin-top:10px"><button id="addPart">Add part</button><button id="clrParts">Clear all parts</button><span id="partTot" class="muted"></span></div>
+  </div>
+ </section>
+
+ <section id="t-stock" class="hide">
+  <div class="card">
+   <h2>Paint store stock register</h2>
+   <p class="muted">One line per batch. Quantity in full kits (2-pack) or packs. Allocated to a job number holds the stock for that job only; blank means free.</p>
+   <div class="scroll"><table id="stockT"></table></div>
+   <div class="bar" style="margin-top:10px"><button id="addStock">Add batch</button></div>
+  </div>
+ </section>
+
+ <section id="t-lib" class="hide">
+  <div class="card">
+   <h2>Product library</h2>
+   <p class="muted">Add any brand or product from its TDS. Values marked "Verify" came from Jotun TDS copies on the web, not your files: check them against the current South African TDS. Powder coatings and putties sold by kg are not included.</p>
+   <div class="bar"><input id="libSearch" placeholder="Search products" style="max-width:320px" aria-label="Search products"><button id="addProd" class="pri">Add product</button></div>
+   <div class="scroll"><table id="libT"></table></div>
+  </div>
+ </section>
+
+ <section id="t-por" class="hide">
+  <div class="card">
+   <h2>Paint order requests</h2>
+   <p class="muted">Every sheet that has been raised, newest first. One line per POR. Click a row to open that sheet.</p>
+   <div class="bar"><input id="porSearch" placeholder="Search by MM number, POR, client or project" style="max-width:420px" aria-label="Search paint order requests"></div>
+   <div class="scroll"><table id="porT"></table></div>
+  </div>
+ </section>
+ <section id="t-set" class="hide">
+  <div class="card">
+   <h2>Loss factors and thinning</h2>
+   <p class="muted">Practical paint = theoretical / (1 - loss). Loss = method (shop or site) + structure complexity, capped at the maximum. Defaults are industry norms (Resene coverage factors: brush and roller 0.90, spray 0.80 inside, 0.70 outside). Tune them from your reconciliation results.</p>
+   <div class="scroll"><table id="methT"></table></div>
+   <h3>Structure complexity (added loss)</h3>
+   <div class="scroll"><table id="cplxT"></table></div>
+   <h3>Surface profile loss, first coat only (ISO 19840)</h3>
+   <div class="scroll"><table id="profT"></table></div>
+   <div class="grid" style="margin-top:12px"><div><label for="maxLoss">Maximum total loss %</label><input id="maxLoss" type="number" inputmode="decimal"></div></div>
+  </div>
+ </section>
+</div></main>
+
+<dialog id="dlg"><h2 id="dlgT"></h2><p id="dlgP"></p><div class="bar"><button id="dlgNo">Cancel</button><button id="dlgYes" class="pri">Yes</button></div></dialog>
+<div id="toast" class="hide"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
+<script>
+{
+const FALLBACK_PRODUCTS = [{"id": "jotamastic-80-standard", "name": "Jotamastic 80 (Standard)", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Primer / Intermediate", "generic": "Epoxy mastic", "pack": "2-pack", "vs": 80, "dmin": 75, "dmax": 200, "mixA": 7, "mixB": 1, "packA": 16, "packB": 2.3, "thinner": "Jotun Thinner No. 17", "maxThin": null, "shelf": 48, "price": null, "source": "Jotun TDS (web copy), issued 12.02.2019", "status": "Verify vs current SA TDS"}, {"id": "jotamastic-80-winter", "name": "Jotamastic 80 (Winter)", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Primer / Intermediate", "generic": "Epoxy mastic", "pack": "2-pack", "vs": 72, "dmin": 75, "dmax": 200, "mixA": 4, "mixB": 1, "packA": 16, "packB": 4, "thinner": "Jotun Thinner No. 17", "maxThin": null, "shelf": 36, "price": null, "source": "Jotun TDS (web copy), issued 12.02.2019", "status": "Verify vs current SA TDS"}, {"id": "jotamastic-85", "name": "Jotamastic 85", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Primer / Intermediate", "generic": "Epoxy mastic", "pack": "2-pack", "vs": 72, "dmin": 100, "dmax": 250, "mixA": 4, "mixB": 1, "packA": 16, "packB": 4, "thinner": "Jotun Thinner No. 17", "maxThin": null, "shelf": 24, "price": null, "source": "Your TDS 52742, issued 29.10.2026", "status": "From your TDS"}, {"id": "hardtop-xp", "name": "Hardtop XP", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "Polyurethane (aliphatic)", "pack": "2-pack", "vs": 63, "dmin": 50, "dmax": 80, "mixA": 10, "mixB": 1, "packA": 18.2, "packB": 1.8, "thinner": "Jotun Thinner No. 10", "maxThin": null, "shelf": 48, "price": null, "source": "Jotun TDS (web copy), issued 29.03.2016", "status": "Verify vs current SA TDS"}, {"id": "pilot-ii", "name": "Pilot II", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "Alkyd", "pack": "1-pack", "vs": 48, "dmin": 30, "dmax": 60, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "Jotun Thinner No. 2", "maxThin": null, "shelf": 48, "price": null, "source": "Jotun TDS (web copy), issued 28.04.2016 (packs 5 / 20 L)", "status": "Verify vs current SA TDS"}, {"id": "pilot-qd-primer", "name": "Pilot QD Primer", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Primer", "generic": "Alkyd (quick drying)", "pack": "1-pack", "vs": 56, "dmin": 40, "dmax": 125, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "Jotun Thinner No. 7", "maxThin": null, "shelf": 48, "price": null, "source": "Jotun TDS (web copy), issued 24.10.2019 (packs 5 / 20 L)", "status": "Verify vs current SA TDS"}, {"id": "easycoat-plus-i", "name": "Easycoat Plus I", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "", "generic": "", "pack": "", "vs": null, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Original workbook", "status": "TDS NEEDED - not in files supplied"}, {"id": "commercial-pilot-ii-top-coat-white", "name": "Commercial Pilot II Top Coat White", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "", "pack": "", "vs": null, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Original workbook", "status": "TDS NEEDED - confirm if same as Pilot II"}, {"id": "jota-qd-topcoat", "name": "Jota QD Topcoat", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "", "pack": "", "vs": null, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Original workbook", "status": "TDS NEEDED - product name not found"}, {"id": "jotun-essence-hi-gloss", "name": "Jotun Essence Hi-Gloss", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "Alkyd enamel", "pack": "1-pack", "vs": 45, "dmin": 30, "dmax": 40, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "Jotun Thinner No. 2", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 31588", "status": "From your TDS - pack size not stated"}, {"id": "jotun-bonding-primer", "name": "Jotun Bonding Primer", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Primer", "generic": "Solvent acrylic (masonry)", "pack": "1-pack", "vs": 34, "dmin": 30, "dmax": 40, "mixA": null, "mixB": null, "packA": 20, "packB": null, "thinner": "Jotun Thinner No. 7", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 45403 (5 / 20 L)", "status": "From your TDS"}, {"id": "jotun-essence-old-concrete-primer-2020", "name": "Jotun Essence Old Concrete Primer 2020", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Primer", "generic": "Solvent acrylic (masonry)", "pack": "1-pack", "vs": 11, "dmin": 10, "dmax": 30, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "Jotun Thinner No. 7", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 45402", "status": "From your TDS - pack size not stated"}, {"id": "jotun-multi-purpose-primer", "name": "Jotun Multi-Purpose Primer", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Primer", "generic": "Acrylic emulsion", "pack": "1-pack", "vs": 20, "dmin": 16.7, "dmax": 25, "mixA": null, "mixB": null, "packA": 10, "packB": null, "thinner": "Water", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 41082", "status": "From your TDS"}, {"id": "jotun-tough-shield-primer", "name": "Jotun Tough Shield Primer", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Primer", "generic": "Acrylic emulsion", "pack": "1-pack", "vs": 35, "dmin": 30, "dmax": 40, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "Water", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 50843", "status": "From your TDS - pack size not stated"}, {"id": "jotun-essence-easy-primer", "name": "Jotun Essence Easy Primer", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Primer", "generic": "Acrylic emulsion", "pack": "1-pack", "vs": 35, "dmin": 30, "dmax": 40, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "Water", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 31586", "status": "From your TDS - pack size not stated"}, {"id": "jotun-tough-shield-matt", "name": "Jotun Tough Shield (Matt)", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "Acrylic emulsion (exterior)", "pack": "1-pack", "vs": 39, "dmin": 30, "dmax": 40, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "Water", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 48823", "status": "From your TDS - pack size not stated"}, {"id": "jotun-tough-shield-sg", "name": "Jotun Tough Shield (SG)", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "Acrylic emulsion (exterior)", "pack": "1-pack", "vs": 36, "dmin": 30, "dmax": 40, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "Water", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 51003", "status": "From your TDS - pack size not stated"}, {"id": "jotun-tough-shield-max-matt", "name": "Jotun Tough Shield Max (Matt)", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "Acrylic emulsion (exterior)", "pack": "1-pack", "vs": 37, "dmin": 30, "dmax": 40, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "Water", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 48822", "status": "From your TDS - pack size not stated"}, {"id": "jotun-essence-tough-shield", "name": "Jotun Essence Tough Shield", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "Acrylic emulsion (exterior)", "pack": "1-pack", "vs": 37, "dmin": 30, "dmax": 40, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "Water", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 34122", "status": "From your TDS - pack size not stated"}, {"id": "jotun-waterguard", "name": "Jotun WaterGuard", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "Acrylic emulsion (exterior)", "pack": "1-pack", "vs": 41, "dmin": 55, "dmax": 75, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "Water", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 50963 (ID)", "status": "From your TDS - pack size not stated"}, {"id": "jotun-essence-easy-clean", "name": "Jotun Essence Easy Clean", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "Acrylic emulsion (interior)", "pack": "1-pack", "vs": 37, "dmin": 30, "dmax": 40, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "Water", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 31562", "status": "From your TDS - pack size not stated"}, {"id": "jotun-essence-easy-clean-semigloss", "name": "Jotun Essence Easy Clean Semigloss", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "Acrylic emulsion (interior)", "pack": "1-pack", "vs": 35, "dmin": 30, "dmax": 40, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "Water", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 31582", "status": "From your TDS - pack size not stated"}, {"id": "jotun-essence-interior-paint", "name": "Jotun Essence Interior Paint", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "Acrylic emulsion (interior)", "pack": "1-pack", "vs": 33, "dmin": 30, "dmax": 40, "mixA": null, "mixB": null, "packA": 15, "packB": null, "thinner": "Water", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 45082", "status": "From your TDS"}, {"id": "jotun-advance-interior-paint", "name": "Jotun Advance Interior Paint", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "Acrylic emulsion (interior)", "pack": "1-pack", "vs": 34, "dmin": 30, "dmax": 40, "mixA": null, "mixB": null, "packA": 15, "packB": null, "thinner": "Water", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 44362 (5 / 15 L)", "status": "From your TDS"}, {"id": "jotun-nf-interior-paint", "name": "Jotun NF Interior Paint", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Topcoat", "generic": "Acrylic emulsion (interior)", "pack": "1-pack", "vs": 33, "dmin": 30, "dmax": 40, "mixA": null, "mixB": null, "packA": 19, "packB": null, "thinner": "Water", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS 45042", "status": "From your TDS"}, {"id": "jotun-thinner-no-2", "name": "Jotun Thinner No. 2", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-3", "name": "Jotun Thinner No. 3", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 10, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 10 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-4", "name": "Jotun Thinner No. 4", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-5", "name": "Jotun Thinner No. 5", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-7", "name": "Jotun Thinner No. 7", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-10", "name": "Jotun Thinner No. 10", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-11", "name": "Jotun Thinner No. 11", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-12", "name": "Jotun Thinner No. 12", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 1, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 1 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-16", "name": "Jotun Thinner No. 16", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 20, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-17", "name": "Jotun Thinner No. 17", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-18", "name": "Jotun Thinner No. 18", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-19", "name": "Jotun Thinner No. 19", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-21", "name": "Jotun Thinner No. 21", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-23", "name": "Jotun Thinner No. 23", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-24", "name": "Jotun Thinner No. 24", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-25", "name": "Jotun Thinner No. 25", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-26", "name": "Jotun Thinner No. 26", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-27", "name": "Jotun Thinner No. 27", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 10, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 10 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-28", "name": "Jotun Thinner No. 28", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-29", "name": "Jotun Thinner No. 29", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 20, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-35", "name": "Jotun Thinner No. 35", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 20, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-51", "name": "Jotun Thinner No. 51", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-63", "name": "Jotun Thinner No. 63", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-64", "name": "Jotun Thinner No. 64", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 1 / 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-65", "name": "Jotun Thinner No. 65", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 1 / 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-68", "name": "Jotun Thinner No. 68", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "jotun-thinner-no-69", "name": "Jotun Thinner No. 69", "brand": "Jotun", "supplier": "Peacock Paints (Dulux)", "cat": "Thinner", "generic": "Thinner", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": 5, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "Your TDS - packs 5 / 20 L", "status": "From your TDS"}, {"id": "water", "name": "Water", "brand": "-", "supplier": "-", "cat": "Thinner", "generic": "Water (waterborne paints)", "pack": "Thinner", "vs": 0, "dmin": null, "dmax": null, "mixA": null, "mixB": null, "packA": null, "packB": null, "thinner": "", "maxThin": null, "shelf": null, "price": null, "source": "-", "status": "No order needed"}];
+const DEF_SET={methods:[{m:'Brush',shop:10,site:10,thin:5},{m:'Roller',shop:10,site:15,thin:5},{m:'Airless spray',shop:20,site:30,thin:5},{m:'Conventional (air) spray',shop:35,site:45,thin:10}],
+ cplx:[{c:'Simple / flat (plate, tanks, large surfaces)',add:0},{c:'Standard structural steel',add:5},{c:'Complex (lattice, grating, pipework, small sections)',add:10}],
+ prof:[{p:'None / smooth (primed, galvanised, sweep)',um:0},{p:'Fine (ISO 8503-1)',um:10},{p:'Medium (ISO 8503-1)',um:25},{p:'Coarse (ISO 8503-1)',um:40}],maxLoss:60};
+const SHAPES=['Manual / CAD area','I/H section','Channel (PFC)','Angle','RHS / SHS','Pipe / CHS - outside','Pipe / CHS - in + out','Plate / flat bar - all round','Plate - one side','Round bar'];
+const COATTYPES=['Primer','Stripe coat','Intermediate','Topcoat','Single coat (DTM)','Touch-up / repair','Sealer'];
+const CORR=['C1','C2','C3','C4','C5','CX','Im1','Im2','Im3','Im4'];
+const PREP=['Sa 3','Sa 2½','Sa 2','St 3','St 2','Sweep blast','Solvent clean','Other - see spec'];
+const LOCS=['Shop (workshop)','Site (outdoor)'];
+const ZONES=['Z1','Z2','Z3','Z4'];
+const ROLES=['Prepared by (Estimator / Planner)','Checked by (QC / Coating Inspector)','Stock verified by (Storeman)','Approved by (Production / Operations Manager)'];
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num=v=>{const n=parseFloat(String(v??'').replace(',','.'));return isFinite(n)?n:0};
+const f1=v=>isFinite(v)?(Math.round(v*10)/10).toLocaleString('en-ZA',{minimumFractionDigits:1,maximumFractionDigits:1}):'';
+const f0=v=>isFinite(v)?Math.round(v).toLocaleString('en-ZA'):'';
+const f2=v=>isFinite(v)?v.toFixed(2):'';
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+const slug=s=>String(s).toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||uid();
+
+let S={products:[],stock:[],jobs:[],settings:structuredClone(DEF_SET)},job=null,db=null,mode='local',tab='job';
+function toast(t){const e=$('#toast');e.textContent=t;e.classList.remove('hide');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.add('hide'),2600)}
+function ask(t,p){return new Promise(r=>{const d=$('#dlg');$('#dlgT').textContent=t;$('#dlgP').textContent=p;d.showModal();$('#dlgYes').onclick=()=>{d.close();r(true)};$('#dlgNo').onclick=()=>{d.close();r(false)}})}
+
+function blankJob(){return{id:uid(),jobNo:'',client:'',project:'',spec:'',por:'',date:today(),reqDate:'',corr:'C4',prep:'Sa 2½',loc:LOCS[0],cplx:DEF_SET.cplx[1].c,colour:'',rev:'0',
+ zones:ZONES.map(z=>({z,desc:'',manual:'',profile:DEF_SET.prof[0].p,spec:''})),parts:[],coats:[newCoat()],stockOk:'No',sign:ROLES.map(()=>({name:'',date:''})),recon:{},updated:Date.now()}}
+function newCoat(){return{id:uid(),zone:'Z1',coat:1,type:'Primer',product:'',method:'Airless spray',pct:100,dft:'',thinOv:''}}
+function exampleJob(){const j=blankJob();Object.assign(j,{jobNo:'MM-0000 EXAMPLE',client:'Example Client (Pty) Ltd',project:'Conveyor gantry and handrails',spec:'EX-SPEC-001 Rev 2',por:'POR-0000',reqDate:'2027-01-15',colour:'RAL 7035 / handrail RAL 1003'});
+ j.zones[0]=Object.assign(j.zones[0],{desc:'Main steel structure',profile:'Medium (ISO 8503-1)',spec:310});j.zones[1]=Object.assign(j.zones[1],{desc:'Handrails and stairs',profile:'Fine (ISO 8503-1)',spec:120});
+ j.parts=[['C1-C4','203x203x46 H columns','Z1','I/H section',203.2,203.6,7.2,6000,4],['B1-B6','254x146x31 I beams','Z1','I/H section',251.4,146.1,6,8000,6],['CH1','PFC 180x75','Z1','Channel (PFC)',180,75,6,3000,8],['BR1','L75x75x8 bracing','Z1','Angle',75,75,8,2500,12],['BP1','Base plate 300x300x20','Z1','Plate / flat bar - all round',300,'',20,300,8],['CL','Cleats and gussets (CAD area)','Z1','Manual / CAD area','','','','',40,0.12],['HR1','CHS 48.3x3 handrail','Z2','Pipe / CHS - outside',48.3,'',3,6000,10],['KP1','Kick plate 100x5','Z2','Plate / flat bar - all round',100,'',5,6000,4]]
+  .map(a=>({id:uid(),mark:a[0],desc:a[1],zone:a[2],shape:a[3],d1:a[4],d2:a[5],d3:a[6],len:a[7],qty:a[8],factor:1,area:a[9]??''}));
+ j.coats=[['Z1',1,'Primer','Jotamastic 80 (Standard)','Airless spray',100,125],['Z1',1,'Stripe coat','Jotamastic 80 (Standard)','Brush',15,100],['Z1',2,'Intermediate','Jotamastic 80 (Standard)','Airless spray',100,125],['Z1',3,'Topcoat','Hardtop XP','Airless spray',100,60],['Z2',1,'Primer','Pilot QD Primer','Brush',100,80],['Z2',2,'Topcoat','Pilot II','Brush',100,40]]
+  .map(a=>({id:uid(),zone:a[0],coat:a[1],type:a[2],product:a[3],method:a[4],pct:a[5],dft:a[6],thinOv:''}));return j}
+
+// ---------- calculation ----------
+function girth(p){const a=num(p.d1),b=num(p.d2),t=num(p.d3);switch(p.shape){case'I/H section':case'Channel (PFC)':return 2*a+4*b-2*t;case'Angle':case'RHS / SHS':return 2*(a+b);case'Pipe / CHS - outside':case'Round bar':return Math.PI*a;case'Pipe / CHS - in + out':return Math.PI*a+Math.PI*(a-2*t);case'Plate / flat bar - all round':return 2*(a+t);case'Plate - one side':return a;default:return 0}}
+function partArea(p){const per=(p.area!==''&&p.area!=null)?num(p.area):girth(p)/1000*num(p.len)/1000;return per*(p.factor===''||p.factor==null?1:num(p.factor))*(p.qty===''||p.qty==null?1:num(p.qty))}
+const prod=n=>S.products.find(p=>p.name===n);
+function calc(j){
+ const st=S.settings,locSite=j.loc===LOCS[1],cadd=(st.cplx.find(c=>c.c===j.cplx)?.add||0)/100;
+ const zones=j.zones.map(z=>{const to=j.parts.filter(p=>p.zone===z.z).reduce((s,p)=>s+partArea(p),0);const fin=to+num(z.manual);const pl=st.prof.find(p=>p.p===z.profile)?.um||0;return{...z,to,fin,pl,calcDft:0}});
+ const coats=j.coats.map(c=>{const p=prod(c.product),z=zones.find(x=>x.z===c.zone);const r={...c,p};if(!c.product)return r;
+  r.area=(z?z.fin:0)*(c.pct===''?100:num(c.pct))/100;r.vs=num(p?.vs);const dft=num(c.dft);
+  r.check=!p?'NOT IN LIBRARY':(!r.vs||!num(p.dmin))?'NO TDS DATA':!dft?'ENTER DFT':(dft<num(p.dmin)||dft>num(p.dmax))?'OUTSIDE TDS':'OK';
+  r.pl=(num(c.coat)===1&&c.type!=='Stripe coat')?(z?.pl||0):0;
+  if(r.vs&&dft){r.wft=(dft+r.pl)*100/r.vs;r.spread=r.vs*10/(dft+r.pl);r.net=r.area/r.spread;
+   const m=st.methods.find(x=>x.m===c.method);r.loss=Math.min(st.maxLoss/100,((m?(locSite?m.site:m.shop):0)/100)+cadd);r.gross=r.net/(1-r.loss);
+   const mt=(m?.thin||0)/100,pm=num(p.maxThin);r.thin=c.thinOv!==''&&c.thinOv!=null?num(c.thinOv)/100:(pm>0?Math.min(pm,mt):mt);
+   r.thinner=p.thinner||'';r.thinL=r.thinner?r.gross*r.thin:0;
+   const two=p.pack==='2-pack'&&num(p.mixA)&&num(p.mixB);r.base=two?r.gross*num(p.mixA)/(num(p.mixA)+num(p.mixB)):r.gross;r.hard=two?r.gross-r.base:0}
+  if(z&&c.type!=='Stripe coat'&&c.type!=='Touch-up / repair')z.calcDft+=dft;return r});
+ const rd=j.reqDate||today();
+ const usable=n=>S.stock.filter(s=>s.product===n&&(!s.alloc||s.alloc===j.jobNo)&&(!s.exp||s.exp>=rd)).reduce((a,s)=>a+num(s.qty),0);
+ const total=n=>S.stock.filter(s=>s.product===n).reduce((a,s)=>a+num(s.qty),0);
+ function group(key,qkey,isThin){const m=new Map();coats.forEach(c=>{const k=c[key];if(!k||!(c[qkey]>=0))return;const g=m.get(k)||{name:k,req:0,base:0,hard:0};g.req+=c[qkey]||0;g.base+=c.base||0;g.hard+=c.hard||0;m.set(k,g)});
+  return[...m.values()].map(g=>{const p=prod(g.name);g.p=p;g.kit=p?num(p.packA)+num(p.packB):0;g.water=g.name==='Water';
+   g.make=!p?'?':p.pack==='2-pack'?`A ${num(p.packA)} + B ${num(p.packB)} L`:g.water?'Water':`Pack ${g.kit||'?'} L`;
+   g.kits=g.water?0:g.kit>0?Math.ceil(g.req/g.kit-1e-9):null;g.sup=g.kits!=null?g.kits*g.kit:null;g.surplus=g.sup!=null?g.sup-g.req:null;
+   g.stock=usable(g.name);g.excluded=total(g.name)>g.stock;g.issue=g.kits!=null?Math.min(g.stock,g.kits):null;g.order=g.kits!=null?Math.max(0,g.kits-g.stock):null;
+   g.price=num(p?.price);g.value=g.order!=null?g.order*g.price:0;return g})}
+ const paints=group('product','gross'),thins=group('thinner','thinL',true);
+ const chk=[
+  ['All products in library with TDS data',!coats.some(c=>c.check==='NO TDS DATA'||c.check==='NOT IN LIBRARY'),'Capture TDS data in the product library'],
+  ['All coat DFTs within TDS min to max',!coats.some(c=>c.check==='OUTSIDE TDS'||c.check==='ENTER DFT'),'A DFT is outside the TDS range or missing'],
+  ['Total DFT per zone matches client spec',zones.every(z=>!z.calcDft&&!num(z.spec)||num(z.spec)===z.calcDft),'Total DFT differs from spec, or spec DFT not entered'],
+  ['All kit and pack sizes captured',![...paints,...thins].some(g=>g.kits==null),'Pack size missing in library'],
+  ['Job / MM No, required date and POR No filled in',!!(j.jobNo&&j.reqDate&&j.por),'Job details incomplete'],
+  ['Stock counted and register updated by storeman',j.stockOk==='Yes','Storeman to verify stock']];
+ const ready=coats.some(c=>c.product)&&chk.every(c=>c[1]);
+ return{zones,coats,paints,thins,chk,ready,net:coats.reduce((a,c)=>a+(c.net||0),0),gross:coats.reduce((a,c)=>a+(c.gross||0),0),value:[...paints,...thins].reduce((a,g)=>a+g.value,0)}}
+
+// ---------- rendering ----------
+const opt=(arr,v)=>arr.map(o=>`<option${o==v?' selected':''}>${esc(o)}</option>`).join('');
+const prodOpts=(v,thin)=>'<option value=""></option>'+S.products.filter(p=>thin?p.pack==='Thinner':p.pack!=='Thinner').map(p=>`<option${p.name===v?' selected':''}>${esc(p.name)}</option>`).join('')+(v&&!prod(v)?`<option selected>${esc(v)}</option>`:'');
+const inp=(k,v,t='text',extra='')=>`<input data-k="${k}" type="${t}" value="${esc(v)}" ${t==='number'?'inputmode="decimal" step="any"':''} ${extra}>`;
+const tag=t=>`<span class="tag ${t==='OK'?'ok':'bad'}">${esc(t)}</span>`;
+function renderJobFields(){const F=[['jobNo','Job / MM No'],['client','Client'],['project','Project / item'],['spec','Client coating spec and rev'],['por','Paint Order Request No'],['date','Date prepared','date'],['reqDate','Paint required by','date'],['corr','Corrosivity (ISO 12944)',CORR],['prep','Surface prep standard',PREP],['loc','Application location',LOCS],['cplx','Structure complexity',S.settings.cplx.map(c=>c.c)],['colour','Colour / RAL'],['rev','Sheet revision']];
+ $('#jobFields').innerHTML=F.map(([k,l,t])=>`<div><label for="jf-${k}">${l}</label>${Array.isArray(t)?`<select id="jf-${k}" data-k="${k}">${opt(t,job[k])}</select>`:`<input id="jf-${k}" data-k="${k}" type="${t||'text'}" value="${esc(job[k])}">`}</div>`).join('')}
+/* ── the paint order request number ───────────────────────────────────
+   One number per sheet, in the shape the store expects: MM2215-POR-001.
+   It counts up per MM number, so a second requirement against the same
+   job is -002 and not a clash. Blank MM number, no POR: there is nothing
+   to number it against yet. */
+function porFor(jobNo,exceptId){
+  const no=String(jobNo||'').trim().toUpperCase();
+  if(!no)return '';
+  const re=new RegExp('^'+no.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'-POR-(\\d+)$','i');
+  let top=0;
+  S.jobs.forEach(j=>{
+    if(exceptId&&j.id===exceptId)return;
+    const m=re.exec(String(j.por||'').trim());
+    if(m)top=Math.max(top,parseInt(m[1],10)||0);
+  });
+  return no+'-POR-'+String(top+1).padStart(3,'0');
+}
+/* Fill it in when there is an MM number and no POR yet, or when the MM
+   number changes and the POR still belongs to the old one. */
+function autoPor(j){
+  if(!j)return false;
+  const no=String(j.jobNo||'').trim().toUpperCase();
+  if(!no)return false;
+  const cur=String(j.por||'').trim();
+  if(cur&&cur.toUpperCase().startsWith(no+'-POR-'))return false;   /* already ours */
+  /* Anything that reads as a POR number but belongs to another job - or
+     the blank POR-0000 a new sheet starts with - is renumbered. A
+     reference someone typed in themselves is left exactly as it is. */
+  if(cur&&!/POR[-\s]?\d+\s*$/i.test(cur))return false;
+  j.por=porFor(no,j.id);
+  return true;
+}
+function renderPor(){
+  const q=($('#porSearch')?.value||'').toLowerCase();
+  const rows=S.jobs.slice().sort((a,b)=>(b.updated||0)-(a.updated||0))
+    .filter(j=>!q||[j.por,j.jobNo,j.client,j.project].join(' ').toLowerCase().includes(q));
+  $('#porT').innerHTML='<thead><tr><th>POR No</th><th>Job / MM No</th><th>Client</th>'
+   +'<th>Project / item</th><th>Prepared</th><th>Required by</th>'
+   +'<th class="n">Area m²</th><th class="n">Paint L</th><th>Status</th><th></th></tr></thead><tbody>'
+   +(rows.length?rows.map(j=>{
+      let R=null;try{R=calc(j)}catch(e){}
+      const area=R?R.zones.reduce((a,z)=>a+z.fin,0):0;
+      return `<tr data-j="${esc(j.id)}"><td><b>${esc(j.por||'—')}</b></td>`
+       +`<td>${esc(j.jobNo||'')}</td><td>${esc(j.client||'')}</td>`
+       +`<td>${esc(j.project||'')}</td><td>${esc(j.date||'')}</td>`
+       +`<td>${esc(j.reqDate||'')}</td>`
+       +`<td class="n">${f1(area)}</td><td class="n">${f1(R?R.gross:0)}</td>`
+       +`<td>${R?tag(R.ready?'OK':'NOT READY'):''}</td>`
+       +`<td><button class="sm" data-open="${esc(j.id)}">Open</button></td></tr>`;
+     }).join('')
+     :'<tr><td colspan="10" class="muted">No paint order requests yet.</td></tr>')
+   +'</tbody>';
+}
+/* ── reading the coating requirements out of a scope of work ──────────
+   A spec is prose, not a form, so this reads it the way a person scans
+   it: the spec number and its revision, the ISO 12944 category, the
+   preparation standard, the total film thickness, and any product it
+   names that is already in the library. Everything found is shown with
+   the sentence it came from, and nothing is applied until it is
+   accepted - a wrong spec number silently filled in would be worse than
+   none at all. */
+function sowRead(txt){
+  const t=String(txt||'').replace(/\r/g,' ').replace(/\u00a0/g,' ');
+  const flat=t.replace(/\s+/g,' ');
+  const ctx=(re)=>{const m=re.exec(flat);if(!m)return null;
+    const i=Math.max(0,m.index-70),j=Math.min(flat.length,m.index+m[0].length+70);
+    return {v:m,where:(i?'…':'')+flat.slice(i,j).trim()+(j<flat.length?'…':'')}};
+  const out={};
+  /* the spec number: a coded reference, then its revision if it follows */
+  let m=ctx(/\b([A-Z][A-Z0-9]{1,}(?:[-\/][A-Z0-9]{1,}){1,6})\s*(?:,|\s)?\s*(?:rev(?:ision)?\.?\s*([A-Z0-9]{1,3}))?/i);
+  if(m&&/[-\/]/.test(m.v[1])&&!/^(ISO|SANS|EN|ASTM|NACE|SSPC)\b/i.test(m.v[1])){
+    out.spec={v:m.v[1].toUpperCase(),rev:m.v[2]?m.v[2].toUpperCase():'',where:m.where};
+  }
+  /* a revision stated on its own */
+  if(!out.spec||!out.spec.rev){
+    const r=ctx(/\brev(?:ision)?\.?\s*([A-Z0-9]{1,3})\b/i);
+    if(r)out.rev={v:r.v[1].toUpperCase(),where:r.where};
+  }
+  /* ISO 12944 corrosivity, and immersion */
+  const c=ctx(/\b(?:ISO\s*12944[^.]{0,40}?)?\b(C[1-5]|CX|Im[1-4])\b/i);
+  if(c)out.corr={v:c.v[1].toUpperCase().replace('IM','Im'),where:c.where};
+  /* surface preparation */
+  const p=ctx(/\b(Sa\s*2\s*(?:1\/2|½|\.5)|Sa\s*[23]|St\s*[23]|sweep\s*blast|solvent\s*clean)\b/i);
+  if(p){let v=p.v[1].replace(/\s+/g,' ').trim();
+    if(/^sa\s*2\s*(1\/2|½|\.5)$/i.test(v))v='Sa 2½';
+    else v=v.replace(/^sa/i,'Sa').replace(/^st/i,'St')
+            .replace(/^sweep.*/i,'Sweep blast').replace(/^solvent.*/i,'Solvent clean');
+    out.prep={v:v,where:p.where};}
+  /* total dry film thickness */
+  const d=ctx(/\b(?:total|overall|minimum|min\.?)?\s*(?:DFT|dry\s*film\s*thickness)[^0-9]{0,25}(\d{2,4})\s*(?:µm|um|micron)/i)
+        ||ctx(/\b(\d{2,4})\s*(?:µm|um|micron)[^.]{0,25}\b(?:total\s*)?DFT\b/i);
+  if(d)out.dft={v:+d.v[1],where:d.where};
+  /* products the library already knows */
+  const hits=[];
+  S.products.forEach(pr=>{
+    if(!pr.name||pr.pack==='Thinner')return;
+    const n=pr.name.replace(/\s*\(.*\)\s*$/,'').trim();
+    if(n.length<5)return;
+    if(new RegExp('\\b'+n.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\b','i').test(flat))
+      hits.push(pr.name);
+  });
+  if(hits.length)out.products=[...new Set(hits)];
+  out.words=flat.split(' ').length;
+  return out;
+}
+function sowShow(o){
+  const rows=[];
+  const specTxt=o.spec?(o.spec.v+(o.spec.rev?' Rev '+o.spec.rev:(o.rev?' Rev '+o.rev.v:''))):'';
+  if(specTxt)rows.push(['Client coating spec and rev',specTxt,(o.spec||{}).where,'spec']);
+  else if(o.rev)rows.push(['Revision only','Rev '+o.rev.v,o.rev.where,'rev']);
+  if(o.corr)rows.push(['Corrosivity (ISO 12944)',o.corr.v,o.corr.where,'corr']);
+  if(o.prep)rows.push(['Surface prep standard',o.prep.v,o.prep.where,'prep']);
+  if(o.dft)rows.push(['Total DFT',o.dft.v+' µm',o.dft.where,'dft']);
+  if(o.products)rows.push(['Products named',o.products.join(', '),'','products']);
+  if(!rows.length){
+    $('#sowOut').innerHTML='<div class="note">Nothing recognised as a coating requirement '
+      +'in those '+(o.words||0)+' words. If the spec is a scanned drawing the text cannot be '
+      +'read; type the spec number in by hand.</div>';
+    return;
+  }
+  $('#sowOut').innerHTML='<h3>What it says</h3>'
+   +'<div class="scroll"><table class="stack"><thead><tr><th>Field</th><th>Found</th>'
+   +'<th>Where it came from</th></tr></thead><tbody>'
+   +rows.map(r=>`<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td>`
+     +`<td class="muted">${esc(r[2]||'')}</td></tr>`).join('')
+   +'</tbody></table></div>'
+   +'<div class="bar" style="margin-top:10px">'
+   +'<button id="sowApply" class="pri">Put these on the sheet</button>'
+   +'<span class="muted">Checked against the spec itself before you sign it off.</span></div>';
+  $('#sowApply').onclick=()=>{
+    if(specTxt)job.spec=specTxt;
+    else if(o.rev)job.spec=(job.spec?job.spec+' ':'')+'Rev '+o.rev.v;
+    if(o.corr&&CORR.includes(o.corr.v))job.corr=o.corr.v;
+    if(o.prep&&PREP.includes(o.prep.v))job.prep=o.prep.v;
+    if(o.dft)job.zones.forEach(z=>{if(!num(z.spec))z.spec=o.dft.v});
+    saveJob();renderJobFields();renderJob();renderPor();
+    toast('Taken off the scope of work');
+  };
+}
+async function sowFromFile(f){
+  const name=(f.name||'').toLowerCase();
+  if(/\.pdf$/.test(name)){
+    if(!window.pdfjsLib)throw new Error('the PDF reader has not loaded yet, try again');
+    const buf=await f.arrayBuffer();
+    const doc=await pdfjsLib.getDocument({data:buf}).promise;
+    let t='';
+    for(let p=1;p<=doc.numPages;p++){
+      const pg=await doc.getPage(p),c=await pg.getTextContent();
+      t+=c.items.map(x=>x.str).join(' ')+'\n';
+    }
+    return t;
+  }
+  if(/\.docx$/.test(name)){
+    /* a .docx is a zip; the wording lives in word/document.xml */
+    if(!window.JSZip)throw new Error('the Word reader has not loaded yet, try again');
+    const z=await JSZip.loadAsync(await f.arrayBuffer());
+    const x=await z.file('word/document.xml').async('string');
+    return x.replace(/<\/w:p>/g,'\n').replace(/<[^>]+>/g,' ');
+  }
+  return await f.text();
+}
+function renderAll(){if(!job)return;renderJobPick();renderJobFields();renderJob();renderParts();renderStock();renderLib();renderSet();renderPor()}
+function renderJob(){const R=calc(job);
+ $('#kpis').innerHTML=`<div><b>${f0(R.zones.reduce((a,z)=>a+z.fin,0))} m²</b><span>painted area</span></div><div><b>${f1(R.gross)} L</b><span>paint incl. loss (${f1(R.net)} L theoretical)</span></div><div><b>${R.paints.reduce((a,g)=>a+(g.issue||0),0)}</b><span>kits / packs to issue from stock</span></div><div><b class="acc">${R.paints.reduce((a,g)=>a+(g.order||0),0)+R.thins.reduce((a,g)=>a+(g.order||0),0)}</b><span>kits / packs to order${R.value?' · R '+f0(R.value):''}</span></div>`;
+ $('#zoneT').innerHTML=`<thead><tr><th>Zone</th><th>Description</th><th class="n">Take-off m²</th><th>Manual m² added</th><th class="n">Final m²</th><th>Surface profile (1st coat)</th><th class="n">Profile loss µm</th><th>Spec total DFT µm</th><th class="n">Calc. DFT µm</th><th>Check</th></tr></thead><tbody>`+
+  R.zones.map((z,i)=>{const ck=!z.calcDft&&!num(z.spec)?'':!num(z.spec)?'ENTER SPEC DFT':num(z.spec)===z.calcDft?'OK':z.calcDft<num(z.spec)?'UNDER SPEC':'OVER SPEC';
+  return`<tr data-z="${i}"><td><b>${z.z}</b></td><td>${inp('desc',z.desc)}</td><td class="n">${f2(z.to)}</td><td>${inp('manual',z.manual,'number')}</td><td class="n"><b>${f2(z.fin)}</b></td><td><select data-k="profile">${opt(S.settings.prof.map(p=>p.p),z.profile)}</select></td><td class="n">${z.pl}</td><td>${inp('spec',z.spec,'number')}</td><td class="n">${z.calcDft||''}</td><td>${ck?tag(ck):''}</td></tr>`}).join('')+'</tbody>';
+ $('#coatT').innerHTML=`<thead><tr><th>Zone</th><th>Coat</th><th>Coat type</th><th>Product</th><th>Method</th><th>Area %</th><th>DFT µm</th><th>TDS</th><th class="n">Area m²</th><th class="n">VS %</th><th class="n">Profile µm</th><th class="n">WFT µm</th><th class="n">Spread m²/L</th><th class="n">Net L</th><th class="n">Loss</th><th class="n">Paint L</th><th>Thin % override</th><th class="n">Thin %</th><th>Thinner</th><th class="n">Thinner L</th><th class="n">Base L</th><th class="n">Hardener L</th><th></th></tr></thead><tbody>`+
+  R.coats.map((c,i)=>`<tr data-c="${i}"><td><select data-k="zone" style="width:70px">${opt(ZONES,c.zone)}</select></td><td><select data-k="coat" style="width:60px">${opt([1,2,3,4],c.coat)}</select></td><td><select data-k="type" style="width:140px">${opt(COATTYPES,c.type)}</select></td><td><select data-k="product" style="width:230px">${prodOpts(c.product)}</select></td><td><select data-k="method" style="width:170px">${opt(S.settings.methods.map(m=>m.m),c.method)}</select></td><td>${inp('pct',c.pct,'number','style="width:70px"')}</td><td>${inp('dft',c.dft,'number','style="width:76px"')}</td><td>${c.check?tag(c.check):''}${c.p&&c.p.dmin?`<div class="muted">${esc(c.p.dmin)}–${esc(c.p.dmax)}</div>`:''}</td><td class="n">${f1(c.area)}</td><td class="n">${c.vs||''}</td><td class="n">${c.product?c.pl:''}</td><td class="n">${f0(c.wft)}</td><td class="n">${f2(c.spread)}</td><td class="n">${f1(c.net)}</td><td class="n">${c.loss!=null?f0(c.loss*100)+'%':''}</td><td class="n"><b>${f1(c.gross)}</b></td><td>${inp('thinOv',c.thinOv,'number','style="width:70px"')}</td><td class="n">${c.thin!=null?f0(c.thin*100)+'%':''}</td><td>${esc(c.thinner||'')}</td><td class="n">${f1(c.thinL)}</td><td class="n">${f1(c.base)}</td><td class="n">${f1(c.hard)}</td><td><button class="sm" data-del="${i}" aria-label="Remove coat line">Remove</button></td></tr>`).join('')+
+  `<tr><td colspan="13" class="n"><b>Totals</b></td><td class="n"><b>${f1(R.net)}</b></td><td></td><td class="n"><b>${f1(R.gross)}</b></td><td colspan="3"></td><td class="n">${f1(R.coats.reduce((a,c)=>a+(c.thinL||0),0))}</td><td class="n">${f1(R.coats.reduce((a,c)=>a+(c.base||0),0))}</td><td class="n">${f1(R.coats.reduce((a,c)=>a+(c.hard||0),0))}</td><td></td></tr></tbody>`;
+ const gRow=(g,t)=>`<tr><td><b>${esc(g.name)}</b></td><td>${esc(g.make)}</td><td class="n"><b>${f1(g.req)}</b></td>${t?'':`<td class="n">${f1(g.base)}</td><td class="n">${f1(g.hard)}</td>`}<td class="n"><b>${g.kits??'<span class="bad">pack size?</span>'}</b></td><td class="n">${f1(g.surplus)}</td><td class="n">${g.stock}</td><td class="n"><b>${g.issue??''}</b></td><td class="n"><b style="color:var(--acc)">${g.order??''}</b></td><td class="n">${g.price?f0(g.value):'–'}</td><td class="muted">${[g.water?'Water, no order.':'',g.excluded?'Some stock excluded (expired or other job).':'',g.surplus>0.05?`Rounding surplus ${f1(g.surplus)} L back to store.`:''].join(' ')}</td></tr>`;
+ $('#ordT').className='stack';$('#thinT').className='stack';
+ $('#ordT').innerHTML=`<thead><tr><th>Product</th><th>Kit make-up</th><th class="n">Required L</th><th class="n">Base L</th><th class="n">Hardener L</th><th class="n">Kits needed</th><th class="n">Surplus L</th><th class="n">Usable stock</th><th class="n">Issue</th><th class="n">Order</th><th class="n">Value R</th><th>Note</th></tr></thead><tbody>${R.paints.map(g=>gRow(g)).join('')||'<tr><td colspan="12" class="muted">Add a coat line with a product.</td></tr>'}</tbody>`;
+ $('#thinT').innerHTML=`<thead><tr><th>Thinner</th><th>Pack</th><th class="n">Required L</th><th class="n">Packs needed</th><th class="n">Surplus L</th><th class="n">Usable stock</th><th class="n">Issue</th><th class="n">Order</th><th class="n">Value R</th><th>Note</th></tr></thead><tbody>${R.thins.map(g=>gRow(g,1)).join('')||'<tr><td colspan="10" class="muted">No thinner needed.</td></tr>'}</tbody>`;
+ $('#checks').innerHTML=R.chk.map(c=>`<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)">${tag(c[1]?'OK':'CHECK')}<span>${esc(c[0])}${c[1]?'':` <span class="muted">· ${esc(c[2])}</span>`}</span></div>`).join('');
+ $('#stockOk').value=job.stockOk;
+ const o=$('#overall');o.textContent=R.ready?'Ready for approval':'Not ready: resolve the checks above';o.className='status '+(R.ready?'go':'no');
+ $('#signT').className='stack';
+ $('#signT').innerHTML=`<thead><tr><th>Role</th><th>Name</th><th>Date</th></tr></thead><tbody>${ROLES.map((r,i)=>`<tr data-s="${i}"><td><b>${r}</b></td><td>${inp('name',job.sign[i].name)}</td><td>${inp('date',job.sign[i].date,'date')}</td></tr>`).join('')}</tbody>`;
+ $('#recT').className='stack';
+ $('#recT').innerHTML=`<thead><tr><th>Product</th><th>Kits issued</th><th>Full kits returned</th><th>Part-used L returned</th><th class="n">Litres used</th><th class="n">Calculated L</th><th class="n">Variance</th><th>Avg DFT µm</th><th>Comment</th></tr></thead><tbody>${R.paints.map(g=>{const r=job.recon[g.name]||{};const used=r.issued!==''&&r.issued!=null?(num(r.issued)-num(r.ret))*g.kit-num(r.part):null;const v=used!=null&&g.req?(used-g.req)/g.req:null;
+  return`<tr data-r="${esc(g.name)}"><td><b>${esc(g.name)}</b></td><td>${inp('issued',r.issued??'','number')}</td><td>${inp('ret',r.ret??'','number')}</td><td>${inp('part',r.part??'','number')}</td><td class="n">${f1(used)}</td><td class="n">${f1(g.req)}</td><td class="n ${v>0.1?'bad':''}">${v!=null?f0(v*100)+'%':''}</td><td>${inp('dft',r.dft??'','number')}</td><td>${inp('com',r.com??'')}</td></tr>`}).join('')}</tbody>`}
+function renderParts(){const ps=job.parts;$('#partT').innerHTML=`<thead><tr><th>Mark</th><th>Description</th><th>Zone</th><th>Shape</th><th>D1</th><th>D2</th><th>D3 / t</th><th>Length mm</th><th>Qty</th><th>Factor</th><th>Area / unit m²</th><th class="n">Girth mm</th><th class="n">Total m²</th><th></th></tr></thead><tbody>`+
+ ps.map((p,i)=>`<tr data-p="${i}"><td>${inp('mark',p.mark,'text','style="width:90px"')}</td><td>${inp('desc',p.desc,'text','style="width:200px"')}</td><td><select data-k="zone" style="width:70px">${opt(ZONES,p.zone)}</select></td><td><select data-k="shape" style="width:200px">${opt(SHAPES,p.shape)}${SHAPES.includes(p.shape)?'':'<option selected value="">Pick shape</option>'}</select></td>${['d1','d2','d3','len','qty','factor','area'].map(k=>`<td>${inp(k,p[k],'number','style="width:82px"')}</td>`).join('')}<td class="n">${f0(girth(p))}</td><td class="n"><b>${f2(partArea(p))}</b></td><td><button class="sm" data-del="${i}" aria-label="Remove part">Remove</button></td></tr>`).join('')+'</tbody>';
+ $('#partTot').textContent=ZONES.map(z=>`${z}: ${f2(ps.filter(p=>p.zone===z).reduce((a,p)=>a+partArea(p),0))} m²`).join(' · ')}
+function renderStock(){const rd=job?.reqDate||today();$('#stockT').innerHTML=`<thead><tr><th>Product</th><th>Batch</th><th>Colour</th><th>Expiry</th><th>Qty (kits / packs)</th><th>Allocated to job</th><th>Last counted</th><th>Status</th><th></th></tr></thead><tbody>`+
+ S.stock.map((s,i)=>{const stt=s.alloc&&s.alloc!==job?.jobNo?'Allocated to '+s.alloc:!s.exp?'No expiry date':s.exp<today()?'Expired':s.exp<rd?'Expires before job':'Available';
+ return`<tr data-s="${i}"><td><select data-k="product" style="width:230px">${prodOpts(s.product)}${S.products.filter(p=>p.pack==='Thinner').map(p=>`<option${p.name===s.product?' selected':''}>${esc(p.name)}</option>`).join('')}</select></td><td>${inp('batch',s.batch,'text','style="width:100px"')}</td><td>${inp('colour',s.colour,'text','style="width:100px"')}</td><td>${inp('exp',s.exp,'date')}</td><td>${inp('qty',s.qty,'number','style="width:80px"')}</td><td>${inp('alloc',s.alloc,'text','style="width:120px"')}</td><td>${inp('counted',s.counted,'date')}</td><td>${tag(stt==='Available'?'OK':stt)}</td><td><button class="sm" data-del="${i}">Remove</button></td></tr>`}).join('')+(S.stock.length?'':'<tr><td colspan="9" class="muted">No stock captured yet. Add each batch in the paint store.</td></tr>')+'</tbody>'}
+const LIBF=[['name','Product',180],['brand','Brand',90],['supplier','Supplier',140],['cat','Category',130],['generic','Generic type',150],['pack','Pack type',100],['vs','VS %',70],['dmin','DFT min',70],['dmax','DFT max',70],['mixA','Mix A',60],['mixB','Mix B',60],['packA','Comp A / pack L',80],['packB','Comp B L',70],['thinner','Thinner',170],['maxThin','Max thin %',70],['shelf','Shelf life months',70],['price','Price / kit R',90],['source','TDS source',200],['status','Data status',200]];
+function renderLib(){const q=($('#libSearch').value||'').toLowerCase();
+ $('#libT').innerHTML=`<thead><tr>${LIBF.map(f=>`<th>${f[1]}</th>`).join('')}<th></th></tr></thead><tbody>`+S.products.map((p,i)=>!q||(p.name+' '+p.brand+' '+p.generic).toLowerCase().includes(q)?`<tr data-l="${i}">${LIBF.map(([k,,w])=>`<td>${k==='pack'?`<select data-k="pack" style="width:${w}px">${opt(['1-pack','2-pack','Thinner',''],p.pack??'')}</select>`:k==='thinner'?`<select data-k="thinner" style="width:${w}px">${prodOpts(p.thinner,true)}</select>`:inp(k,p[k]??'',['vs','dmin','dmax','mixA','mixB','packA','packB','maxThin','shelf','price'].includes(k)?'number':'text',`style="width:${w}px"`)}</td>`).join('')}<td><button class="sm" data-del="${i}">Remove</button></td></tr>`:'').join('')+'</tbody>'}
+function renderSet(){const s=S.settings;
+ $('#methT').innerHTML=`<thead><tr><th>Method</th><th>Loss shop %</th><th>Loss site %</th><th>Default thinning %</th></tr></thead><tbody>${s.methods.map((m,i)=>`<tr data-m="${i}"><td><b>${esc(m.m)}</b></td><td>${inp('shop',m.shop,'number')}</td><td>${inp('site',m.site,'number')}</td><td>${inp('thin',m.thin,'number')}</td></tr>`).join('')}</tbody>`;
+ $('#cplxT').innerHTML=`<thead><tr><th>Complexity</th><th>Added loss %</th></tr></thead><tbody>${s.cplx.map((c,i)=>`<tr data-x="${i}"><td><b>${esc(c.c)}</b></td><td>${inp('add',c.add,'number')}</td></tr>`).join('')}</tbody>`;
+ $('#profT').innerHTML=`<thead><tr><th>Surface profile</th><th>Loss µm</th></tr></thead><tbody>${s.prof.map((p,i)=>`<tr data-y="${i}"><td><b>${esc(p.p)}</b></td><td>${inp('um',p.um,'number')}</td></tr>`).join('')}</tbody>`;
+ $('#maxLoss').value=s.maxLoss}
+function renderJobPick(){const js=[...S.jobs].sort((a,b)=>(b.updated||0)-(a.updated||0));$('#jobPick').innerHTML=js.map(j=>`<option value="${esc(j.id)}"${j.id===job?.id?' selected':''}>${esc(j.jobNo||'Untitled job')}${j.client?' · '+esc(j.client):''}</option>`).join('')}
+
+// ---------- persistence ----------
+const LS='mm-paint-calc-v1';
+function saveLocal(){try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}}
+const pend=new Map();let writing=false;
+function queue(coll,obj){if(mode!=='db'){saveLocal();setSaved();return}pend.set(coll+'/'+obj.id,obj);clearTimeout(queue.t);queue.t=setTimeout(flush,700);$('#saveState').textContent='Saving…'}
+async function flush(){if(writing)return;writing=true;try{while(pend.size){const[k,v]=pend.entries().next().value;pend.delete(k);const clean=JSON.parse(JSON.stringify(v,(kk,vv)=>kk==='p'?undefined:vv));await db.doc(k).set(clean)}setSaved()}catch(e){$('#saveState').textContent='Not saved: '+(e.message||e.code||'error');}finally{writing=false;if(pend.size)flush()}}
+async function remove(coll,id){if(mode!=='db'){saveLocal();return}try{await db.doc(coll+'/'+id).delete()}catch(e){toast('Delete failed')}}
+function setSaved(){$('#saveState').textContent='Saved on this device'}
+const saveJob=()=>{job.updated=Date.now();queue('jobs',job)};
+function topUpZones(j){
+  j.zones=j.zones||[];
+  ZONES.forEach(function(z){
+   if(!j.zones.some(function(x){return x.z===z}))
+    j.zones.push({z:z,desc:'',manual:'',profile:DEF_SET.prof[0].p,spec:''})});
+  return j}
+function boot(data){S.products=data.products?.length?data.products:structuredClone(FALLBACK_PRODUCTS);S.stock=data.stock||[];S.settings=data.settings||structuredClone(DEF_SET);S.jobs=(data.jobs?.length?data.jobs:[exampleJob()]).map(topUpZones);
+ S.jobs.forEach(autoPor);job=S.jobs.slice().sort((a,b)=>(b.updated||0)-(a.updated||0))[0];renderAll()}
+{let local={};try{local=JSON.parse(localStorage.getItem(LS)||'{}')}catch(e){}boot(local);setSaved()}
+
+// ---------- events ----------
+document.addEventListener('input',e=>onEdit(e,false));document.addEventListener('change',e=>onEdit(e,true));
+function onEdit(e,commit){const t=e.target,k=t.dataset.k;if(!k&&t.id!=='maxLoss'&&t.id!=='stockOk')return;const v=t.value;let rr=t.closest('tr');
+ if(t.closest('#jobFields')){job[k]=v;
+  if(k==='jobNo'&&commit&&autoPor(job)){const p=$('#jf-por');if(p)p.value=job.por;}
+  if(commit){renderJob();renderJobPick();renderStock();renderPor()}saveJob();if(!commit)softJob();return}
+ if(t.id==='stockOk'){job.stockOk=v;saveJob();renderJob();return}
+ if(rr?.dataset.z!=null){job.zones[+rr.dataset.z][k]=v;saveJob();commit?renderJob():softJob();return}
+ if(rr?.dataset.c!=null){job.coats[+rr.dataset.c][k]=k==='coat'?+v:v;saveJob();if(commit)renderJob();else softJob();return}
+ if(rr?.dataset.s!=null&&t.closest('#signT')){job.sign[+rr.dataset.s][k]=v;saveJob();return}
+ if(rr?.dataset.r!=null){const n=rr.dataset.r;job.recon[n]={...(job.recon[n]||{}),[k]:v};saveJob();if(commit)renderJob();return}
+ if(rr?.dataset.p!=null){job.parts[+rr.dataset.p][k]=v;saveJob();if(commit){renderParts();renderJob()}return}
+ if(rr?.dataset.s!=null&&t.closest('#stockT')){const s=S.stock[+rr.dataset.s];s[k]=k==='qty'?v:v;queue('stock',s);if(commit){renderStock();renderJob()}return}
+ if(rr?.dataset.l!=null){const p=S.products[+rr.dataset.l];const old=p.name;p[k]=['vs','dmin','dmax','mixA','mixB','packA','packB','shelf','price'].includes(k)?(v===''?null:num(v)):k==='maxThin'?(v===''?null:num(v)/100):v;
+  if(k==='name'&&commit&&old!==v){S.jobs.forEach(j=>j.coats.forEach(c=>{if(c.product===old)c.product=v}))}
+  queue('products',p);if(commit){renderJob()}return}
+ if(rr?.dataset.m!=null){S.settings.methods[+rr.dataset.m][k]=num(v);saveSet();return}
+ if(rr?.dataset.x!=null){S.settings.cplx[+rr.dataset.x][k]=num(v);saveSet();return}
+ if(rr?.dataset.y!=null){S.settings.prof[+rr.dataset.y][k]=num(v);saveSet();return}
+ if(t.id==='maxLoss'){S.settings.maxLoss=num(v);saveSet()}}
+function softJob(){clearTimeout(softJob.t);softJob.t=setTimeout(()=>{const a=document.activeElement,id=a?.closest('tr')?.dataset,k=a?.dataset?.k;renderJob();if(id&&k){const sel=Object.entries(id).map(([kk,vv])=>`[data-${kk}="${CSS.escape(vv)}"]`).join('');const el=document.querySelector(`#t-job tr${sel} [data-k="${k}"]`);if(el&&el!==a){el.focus();if(el.setSelectionRange&&el.type==='text')el.setSelectionRange(el.value.length,el.value.length)}}},500)}
+function saveSet(){if(mode==='db'){db.doc('config/settings').set(JSON.parse(JSON.stringify(S.settings))).then(setSaved).catch(()=>toast('Settings not saved'))}else saveLocal();renderJob()}
+document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.t){tab=b.dataset.t;document.querySelectorAll('#tabs button').forEach(x=>x.setAttribute('aria-selected',x===b));document.querySelectorAll('main section').forEach(s=>s.classList.toggle('hide',s.id!=='t-'+tab));return}
+ if(b.dataset.open){const j=S.jobs.find(x=>x.id===b.dataset.open);if(j){job=j;renderAll();document.querySelector('#tabs button[data-t="job"]')?.click();document.querySelector('#mmTabs button[data-t="job"]')?.click();toast('Opened '+(j.por||j.jobNo||'sheet'))}return}
+ if(b.dataset.del!=null){const i=+b.dataset.del;
+  if(b.closest('#coatT')){job.coats.splice(i,1);saveJob();renderJob()}
+  else if(b.closest('#partT')){job.parts.splice(i,1);saveJob();renderParts();renderJob()}
+  else if(b.closest('#stockT')){const[s]=S.stock.splice(i,1);remove('stock',s.id);renderStock();renderJob()}
+  else if(b.closest('#libT')){const p=S.products[i];if(await ask('Remove product?',`Remove ${p.name} from the library? Jobs that use it will show "not in library".`)){S.products.splice(i,1);remove('products',p.id);renderLib();renderJob()}}
+  return}
+ switch(b.id){
+  case'addCoat':{const last=job.coats[job.coats.length-1];const c=newCoat();if(last){c.zone=last.zone;c.coat=Math.min(4,num(last.coat)+1);c.method=last.method}job.coats.push(c);saveJob();renderJob();break}
+  case'addPart':job.parts.push({id:uid(),mark:'',desc:'',zone:'Z1',shape:'I/H section',d1:'',d2:'',d3:'',len:'',qty:1,factor:1,area:''});saveJob();renderParts();break;
+  case'clrParts':if(await ask('Clear all parts?','This removes every part line from this job\'s take-off.')){job.parts=[];saveJob();renderParts();renderJob()}break;
+  case'addStock':{const s={id:uid(),product:'',batch:'',colour:'',exp:'',qty:'',alloc:'',counted:today()};S.stock.push(s);queue('stock',s);renderStock();break}
+  case'addProd':{const p={id:uid(),name:'New product '+(S.products.length+1),brand:'',supplier:'Peacock Paints (Dulux)',cat:'',generic:'',pack:'1-pack',vs:null,dmin:null,dmax:null,mixA:null,mixB:null,packA:null,packB:null,thinner:'',maxThin:null,shelf:null,price:null,source:'',status:'Enter from TDS'};S.products.unshift(p);queue('products',p);$('#libSearch').value='';renderLib();document.querySelector('#libT [data-k=name]')?.focus();break}
+  case'newJob':job=blankJob();S.jobs.push(job);autoPor(job);saveJob();renderAll();toast('New job started');break;
+  case'dupJob':{const c=structuredClone(job);c.id=uid();c.jobNo=job.jobNo||'Job';   /* same MM; the POR number separates them */c.por='';c.sign=ROLES.map(()=>({name:'',date:''}));c.recon={};c.stockOk='No';S.jobs.push(c);job=c;autoPor(c);saveJob();renderAll();toast('Job duplicated · '+(c.por||'new sheet'));break}
+  case'delJob':if(await ask('Delete this job?',`Delete ${job.jobNo||'this job'}? This cannot be undone.`)){const id=job.id;S.jobs=S.jobs.filter(j=>j.id!==id);remove('jobs',id);if(!S.jobs.length)S.jobs.push(blankJob());job=S.jobs[0];renderAll()}break;
+  case'sowGo':{const t=$('#sowText').value;
+   if(!t.trim()){$('#sowMsg').textContent='Attach a file or paste the wording first.';break}
+   $('#sowMsg').textContent='';sowShow(sowRead(t));break}
+  case'impGo':importRows(parseText($('#impText').value));break;
+  case'pdfBtn':makePdf();break}});
+$('#jobPick').addEventListener('change',e=>{job=S.jobs.find(j=>j.id===e.target.value)||job;renderAll()});
+$('#libSearch').addEventListener('input',renderLib);
+$('#porSearch').addEventListener('input',renderPor);
+
+// ---------- import ----------
+function parseText(t){const lines=t.trim().split(/\r?\n/).filter(Boolean);if(!lines.length)return[];const d=lines[0].includes('\t')?'\t':lines[0].includes(';')?';':',';
+ return lines.map(l=>{const out=[];let cur='',q=false;for(const ch of l){if(ch==='"'){q=!q;continue}if(ch===d&&!q){out.push(cur);cur=''}else cur+=ch}out.push(cur);return out.map(s=>s.trim())})}
+function parseProfile(s){s=String(s||'').toUpperCase().replace(/×/g,'X').replace(/\s+/g,' ');const n=[...s.matchAll(/\d+(?:[.,]\d+)?/g)].map(m=>num(m[0]));
+ const has=re=>re.test(s);
+ if(has(/\b(CHS|PIPE|TUBE|Ø)/)||s.startsWith('Ø'))return{shape:'Pipe / CHS - outside',d1:n[0],d3:n[1]||''};
+ if(has(/\b(SHS|RHS|HSS)\b/))return{shape:'RHS / SHS',d1:n[0],d2:n[1]??n[0],d3:n[2]||''};
+ if(has(/\bPFC\b|\bCHANNEL\b|\bUPN\b|\bC\d/)||/X\d+(\.\d+)?\s*PFC/.test(s))return{shape:'Channel (PFC)',d1:n[0],d2:n[1]||'',d3:''};
+ if(has(/^L\s?\d|\bANGLE\b|\bEA\b|\bUA\b|X\d+\s*L$/))return{shape:'Angle',d1:n[0],d2:n[1]??n[0],d3:n[2]||''};
+ if(has(/\b(PL|PLATE|FB|FLAT)/)){const[a,b]=[n[0],n[1]];const w=Math.max(a||0,b||0),t=Math.min(a||0,b||0);return{shape:'Plate / flat bar - all round',d1:w,d3:t}}
+ if(has(/\b(RB|ROUND BAR|R)\s?\d/))return{shape:'Round bar',d1:n[0]};
+ if(has(/\b(UB|UC|IPE|HE[ABM]|W|I|H|IPN|BEAM|COLUMN)\b|\d\s*(I|H)$/)&&n.length>=2)return{shape:'I/H section',d1:n[0],d2:n[1],d3:''};
+ return null}
+function importRows(rows){if(rows.length<2){$('#impMsg').textContent='Need a header row and at least one part.';return}
+ const h=rows[0].map(x=>String(x).toLowerCase());const col=(...ks)=>h.findIndex(x=>ks.some(k=>x.includes(k)));
+ const cM=col('mark','part','item','pos'),cP=col('profile','section','size','description','desc','name'),cL=col('length','len'),cQ=col('qty','quantity','no.','count','pcs'),cA=col('area','m2','m²'),zone=$('#impZone').value;
+ let ok=0,bad=0;rows.slice(1).forEach(r=>{if(!r.some(x=>String(x).trim()))return;const prof=cP>=0?r[cP]:'';const pp=parseProfile(prof);const area=cA>=0?num(r[cA]):0;
+  const p={id:uid(),mark:cM>=0?r[cM]:'',desc:prof,zone,shape:'',d1:'',d2:'',d3:'',len:cL>=0?num(r[cL]):'',qty:cQ>=0?num(r[cQ])||1:1,factor:1,area:''};
+  if(area){p.shape='Manual / CAD area';p.area=area}else if(pp){Object.assign(p,pp)}else bad++;
+  if(p.shape)ok++;job.parts.push(p)});
+ saveJob();renderParts();renderJob();$('#impMsg').textContent=`Imported ${ok+bad} lines into ${zone}.${bad?` ${bad} need a shape picked by hand.`:''}`;$('#impText').value=''}
+$('#sowFile').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;
+ $('#sowMsg').textContent='Reading '+f.name+'\u2026';
+ try{const t=await sowFromFile(f);
+  if(!t||!t.trim().length){$('#sowMsg').textContent='No text in that file \u2014 a scanned drawing cannot be read.';return}
+  $('#sowText').value=t.slice(0,200000);
+  $('#sowMsg').textContent='Read '+f.name+'.';sowShow(sowRead(t));}
+ catch(err){$('#sowMsg').textContent='Could not read it: '+(err.message||err)}
+ e.target.value=''});
+$('#impFile').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;try{if(/\.xlsx?$/i.test(f.name)){if(!window.XLSX){toast('Excel reader still loading, try again');return}const wb=XLSX.read(await f.arrayBuffer());importRows(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:false}))}else importRows(parseText(await f.text()))}catch(err){$('#impMsg').textContent='Could not read that file.'}e.target.value=''});
+
+// ---------- PDF ----------
+async function makePdf(){if(!window.jspdf){toast('PDF engine still loading, try again in a moment');return}
+ const R=calc(job),{jsPDF}=window.jspdf,d=new jsPDF({orientation:'landscape',unit:'mm',format:'a4'}),W=297;
+ const navy=[6,34,46],pink=[255,46,126];let y=12;
+ d.setFillColor(...navy);d.rect(0,0,W,18,'F');d.setTextColor(255);d.setFont('helvetica','bold');d.setFontSize(14);d.text('MINE MINERALS  |  PAINT CALCULATION & ORDER VERIFICATION SHEET',10,11.5);
+ d.setFontSize(8);d.setFont('helvetica','normal');d.text('Form MM-QF-PNT-01 Rev 0',W-10,11.5,{align:'right'});d.setTextColor(0);y=22;
+ const T=(o)=>{d.autoTable(Object.assign({startY:y,theme:'grid',styles:{fontSize:7,cellPadding:1.2,lineColor:[170,190,200],lineWidth:.1,textColor:20},headStyles:{fillColor:navy,textColor:255,fontStyle:'bold'},margin:{left:10,right:10}},o));y=d.lastAutoTable.finalY+4};
+ const H=t=>{if(y>185){d.addPage();y=14}d.setFont('helvetica','bold');d.setFontSize(9.5);d.setTextColor(...navy);d.text(t,10,y+3);d.setTextColor(0);y+=5};
+ const L=(a,b)=>[{content:a,styles:{fontStyle:'bold',fillColor:[223,241,247]}},b??''];
+ T({body:[[...L('Job / MM No',job.jobNo),...L('Date prepared',job.date),...L('Structure complexity',job.cplx)],[...L('Client',job.client),...L('Paint required by',job.reqDate),...L('Colour / RAL',job.colour)],[...L('Project / item',job.project),...L('Corrosivity (ISO 12944)',job.corr),...L('Supplier','Peacock Paints (Dulux)')],[...L('Client spec & rev',job.spec),...L('Surface prep',job.prep),...L('Sheet revision',job.rev)],[...L('Paint Order Request No',job.por),...L('Application location',job.loc),...L('Status',R.ready?'READY FOR APPROVAL':'NOT READY')]],styles:{fontSize:7.5,cellPadding:1.2}});
+ H('1. Painted areas per zone');
+ T({head:[['Zone','Description','Take-off m²','Manual m²','Final m²','Surface profile','Profile loss µm','Spec DFT µm','Calc DFT µm']],body:R.zones.filter(z=>z.fin||z.desc).map(z=>[z.z,z.desc,f2(z.to),z.manual,f2(z.fin),z.profile,z.pl,z.spec,z.calcDft])});
+ H('2. Coating system and paint per coat');
+ T({head:[['Zone','Coat','Type','Product','Method','Area %','Area m²','DFT µm','TDS','VS %','Prof µm','WFT µm','Spread m²/L','Net L','Loss','Paint L','Thin %','Thinner','Thin L','Base L','Hard. L']],
+  body:R.coats.filter(c=>c.product).map(c=>[c.zone,c.coat,c.type,c.product,c.method,c.pct,f1(c.area),c.dft,c.check,c.vs,c.pl,f0(c.wft),f2(c.spread),f1(c.net),c.loss!=null?f0(c.loss*100)+'%':'',f1(c.gross),c.thin!=null?f0(c.thin*100)+'%':'',c.thinner,f1(c.thinL),f1(c.base),f1(c.hard)]),
+  foot:[['','','','','','','','','','','','','Totals',f1(R.net),'',f1(R.gross),'','',f1(R.coats.reduce((a,c)=>a+(c.thinL||0),0)),f1(R.coats.reduce((a,c)=>a+(c.base||0),0)),f1(R.coats.reduce((a,c)=>a+(c.hard||0),0))]],footStyles:{fillColor:[226,239,218],textColor:20,fontStyle:'bold'},
+  didParseCell:x=>{if(x.section==='body'&&x.column.index===8&&x.cell.raw!=='OK'){x.cell.styles.textColor=pink;x.cell.styles.fontStyle='bold'}}});
+ H('3. Stock check and order (full kits / packs; issue from stock first, order only the shortfall)');
+ const gb=(g,t)=>[g.name,g.make,f1(g.req),t?'':f1(g.base),t?'':f1(g.hard),g.kits??'PACK SIZE?',f1(g.surplus),g.stock,g.issue??'',g.order??'',g.price?f0(g.value):'-',[g.water?'Water - no order.':'',g.excluded?'Stock excluded (expired / other job).':'',g.surplus>0.05?`Surplus ${f1(g.surplus)} L to store.`:''].join(' ')];
+ T({head:[['Product','Kit make-up','Required L','Base L','Hardener L','Kits needed','Surplus L','Usable stock','ISSUE','ORDER','Value R','Note']],body:[...R.paints.map(g=>gb(g)),...R.thins.map(g=>gb(g,1))],
+  didParseCell:x=>{if(x.section==='body'&&x.column.index===9){x.cell.styles.textColor=pink;x.cell.styles.fontStyle='bold'}if(x.section==='body'&&x.column.index===8)x.cell.styles.fontStyle='bold'}});
+ if(R.value){d.setFont('helvetica','bold');d.setFontSize(8);d.text('Total order value: R '+f0(R.value)+' excl VAT',W-10,y-1,{align:'right'});y+=3}
+ H('4. Control checks');
+ T({body:[...R.chk.map(c=>[c[0],c[1]?'OK':'CHECK - '+c[2]]),[{content:'OVERALL STATUS',styles:{fontStyle:'bold'}},{content:R.ready?'READY FOR APPROVAL':'NOT READY - resolve checks',styles:{fontStyle:'bold',textColor:255,fillColor:R.ready?[15,122,74]:pink}}]],columnStyles:{0:{cellWidth:110}},
+  didParseCell:x=>{if(x.column.index===1&&String(x.cell.raw).startsWith('CHECK')){x.cell.styles.textColor=pink;x.cell.styles.fontStyle='bold'}}});
+ H('5. Sign-off');
+ T({head:[['Role','Name','Signature','Date']],body:ROLES.map((r,i)=>[r,job.sign[i].name,'',job.sign[i].date]),styles:{fontSize:7.5,minCellHeight:8},columnStyles:{0:{cellWidth:80},2:{cellWidth:80}}});
+ H('6. Post-job reconciliation');
+ T({head:[['Product','Kits issued','Full kits returned','Part-used L returned','Litres used','Calculated L','Variance','Avg DFT µm','Comment']],body:R.paints.map(g=>{const r=job.recon[g.name]||{};const u=r.issued!==''&&r.issued!=null?(num(r.issued)-num(r.ret))*g.kit-num(r.part):null;return[g.name,r.issued??'',r.ret??'',r.part??'',f1(u),f1(g.req),u!=null&&g.req?f0((u-g.req)/g.req*100)+'%':'',r.dft??'',r.com??'']})});
+ if(job.parts.length){d.addPage();y=14;H('Annex: area take-off');T({head:[['Mark','Description','Zone','Shape','D1','D2','D3','Length mm','Qty','Factor','Area/unit m²','Girth mm','Total m²']],body:job.parts.map(p=>[p.mark,p.desc,p.zone,p.shape,p.d1,p.d2,p.d3,p.len,p.qty,p.factor,p.area,f0(girth(p)),f2(partArea(p))]),foot:[['','','','','','','','','','','','Total',f2(job.parts.reduce((a,p)=>a+partArea(p),0))]],footStyles:{fillColor:[226,239,218],textColor:20,fontStyle:'bold'}})}
+ const n=d.getNumberOfPages();for(let i=1;i<=n;i++){d.setPage(i);d.setFontSize(7);d.setFont('helvetica','normal');d.setTextColor(90);d.text(`Job ${job.jobNo||'-'}  ·  POR ${job.por||'-'}  ·  Spread = VS% x 10 / (DFT + profile loss); paint = net / (1 - loss)`,10,205);d.text(`Page ${i} of ${n}`,W-10,205,{align:'right'})}
+ const blob=d.output('blob'),fn=`${(job.jobNo||'Job').replace(/[^\w.-]+/g,'_')} Paint Calc${job.por?' '+job.por.replace(/[^\w.-]+/g,'_'):''}.pdf`;
+ {const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download=fn;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),5000)}}
+
+// ---------- Platform hook: load Fabrication Control assemblies for an MM ----------
+// MMPaintCalc.loadAssemblies({jobNo:'MM2119', client:'', project:'', zone:'Z1',
+//   parts:[{mark:'B1', assembly:'A12', profile:'203x133x25 UB', length_mm:6000, qty:4, area_m2:null}]})
+// Opens (or creates) the job for that MM and replaces its take-off with these parts.
+window.MMPaintCalc={
+ loadAssemblies(o){o=o||{};const no=String(o.jobNo||'').trim();
+  let j=no?S.jobs.find(x=>String(x.jobNo||'').trim().toUpperCase()===no.toUpperCase()):null;
+  if(!j){j=blankJob();j.jobNo=no;S.jobs.push(j)}
+  ['client','project','spec','colour'].forEach(k=>{if(o[k])j[k]=o[k]});
+  topUpZones(j);
+  /* the caller may say what each zone holds - structural, grating,
+     handrails - so the sheet shows it rather than a bare Z1 */
+  (o.zones||[]).forEach(zz=>{const z=j.zones.find(x=>x.z===zz.z);
+   if(z&&zz.desc)z.desc=zz.desc});
+  job=j;j.parts=[];const zone=o.zone||'Z1';let bad=0;
+  (o.parts||[]).forEach(r=>{const prof=r.profile||r.desc||'';const pp=parseProfile(prof);const area=num(r.area_m2);
+   const p={id:uid(),mark:[r.assembly,r.mark].filter(Boolean).join(' / '),desc:prof,zone:r.zone||zone,shape:'',d1:'',d2:'',d3:'',len:num(r.length_mm)||'',qty:num(r.qty)||1,factor:1,area:''};
+   if(area){p.shape='Manual / CAD area';p.area=area}else if(pp){Object.assign(p,pp)}else bad++;j.parts.push(p)});
+  autoPor(j);
+  saveJob();renderAll();
+  const total=j.parts.reduce((a,p)=>a+partArea(p),0);
+  return{jobNo:j.jobNo,por:j.por,parts:j.parts.length,totalM2:Math.round(total*100)/100,needShape:bad}},
+ getJob(jobNo){const j=S.jobs.find(x=>String(x.jobNo||'').toUpperCase()===String(jobNo||'').toUpperCase());return j?{job:structuredClone(j),result:calc(j)}:null}
+};
+window.addEventListener('message',e=>{if(e.data&&e.data.type==='mm-paint-load'){const r=window.MMPaintCalc.loadAssemblies(e.data);e.source?.postMessage?.({type:'mm-paint-loaded',...r},'*')}});
+}
+</script>
+
+<style id="mmPlatformTheme">
+/* The platform's palette over the standalone sheet's own, so Paint
+   Calculations looks like the rest of the platform while behaving exactly
+   as it was built. Variables and chrome only - no logic is touched. */
+:root{
+  --bg:#F4F6F9; --ink:#16293B; --card:#FFFFFF; --line:#E3E8ED;
+  --soft:#EAF1F8; --acc:#3C4A57; --ok:#276749; --bad:#C05621; --in:#FFFFFF;
+  color-scheme:light;
+}
+body{font-family:'DM Sans','Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',
+  Roboto,Arial,sans-serif}
+h1,h2,h3{font-family:'DM Sans','Space Grotesk',system-ui,sans-serif}
+header.band{display:none}          /* the platform supplies the heading */
+main.band{padding:0}
+.wrap{max-width:none}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700}
+button.pri:hover{filter:brightness(1.05)}
+.card{border-radius:11px;box-shadow:0 1px 2px rgba(22,41,59,.05)}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink)}
+h3{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#6B7682}
+.big{background:var(--ink)}
+.big b.acc{color:#A6E05A}
+.status.go{background:#276749;color:#fff}
+.status.no{background:#C05621;color:#fff}
+th{background:var(--ink);color:#fff;font-size:10.5px;text-transform:uppercase;
+  letter-spacing:.4px;padding:7px 6px;border-bottom:0}
+.tag{font-size:11.5px}
+#mmTabs{display:flex;gap:4px;overflow-x:auto;border-bottom:2px solid var(--line);
+  margin-bottom:14px;background:#fff}
+#mmTabs button{background:#EAF1F8;color:#2E5C8A;border:1px solid transparent;
+  font:600 12px 'DM Sans',sans-serif;padding:7px 13px;border-radius:7px 7px 0 0;
+  margin-bottom:-2px;min-height:0;cursor:pointer;flex:none}
+#mmTabs button[aria-selected=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+</style>
+
+<script id="mmPlatformTabs">
+document.addEventListener('DOMContentLoaded',function(){
+  var nav=document.getElementById('tabs'), main=document.querySelector('main .wrap');
+  if(!nav||!main)return;
+  var strip=nav.cloneNode(true);strip.id='mmTabs';strip.removeAttribute('role');
+  main.insertBefore(strip,main.firstChild);
+  /* the sheet listens on document for clicks carrying data-t, so the copy
+     drives it exactly as the original strip did */
+  strip.addEventListener('click',function(e){
+    var b=e.target.closest('button');if(!b)return;
+    nav.querySelectorAll('button').forEach(function(x){
+      x.setAttribute('aria-selected',String(x.dataset.t===b.dataset.t))});
+    strip.querySelectorAll('button').forEach(function(x){
+      x.setAttribute('aria-selected',String(x===b))});
+  });
+});
+</script>
+
+<script id="mmPlatformBridge">
+(function(){
+  var KEY='mm-paint-calc-v1', last=localStorage.getItem(KEY);
+  function same(a,b){
+    if(a===b)return true;
+    try{return JSON.stringify(JSON.parse(a))===JSON.stringify(JSON.parse(b))}
+    catch(e){return false}
+  }
+  function tell(){
+    var v=localStorage.getItem(KEY);
+    if(v===last)return;
+    last=v;
+    try{parent.postMessage({mm:'paintcalc',type:'changed',data:v},'*')}catch(e){}
+  }
+  var set=localStorage.setItem.bind(localStorage);
+  localStorage.setItem=function(k,v){set(k,v);if(k===KEY)setTimeout(tell,0)};
+  window.addEventListener('message',function(e){
+    var m=e.data||{};
+    if(m.mm!=='paintcalc')return;
+    if(m.type==='load'&&typeof m.data==='string'){
+      var cur=localStorage.getItem(KEY);
+      set(KEY,m.data);last=m.data;
+      if(!same(cur,m.data))location.reload();
+    }
+  });
+  try{parent.postMessage({mm:'paintcalc',type:'ready',
+    data:localStorage.getItem(KEY)},'*')}catch(e){}
+})();
+</script>
+</body>
+</html>
