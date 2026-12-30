@@ -84,6 +84,17 @@ function canUpdateWIP(){
   return !!(me&&me.can_edit===true);
 }
 var CAPTAINS=['Leon Kotse','Mandla Zulu','Isaac Modutoane'];
+/* Management who can be picked as a team, or as the person work is assigned
+   to. Kept apart from CAPTAINS, which carries the monthly kg targets. */
+var LEADS=['Martin Spies','Eben Terblanche','Tian Joubert'];
+function teamHeads(){return CAPTAINS.concat(LEADS);}
+/* names for an "assign to" box: the leads, then everyone active */
+function assignNames(){
+  var seen={},out=[];
+  LEADS.concat(lrates.filter(function(r){return r.active;}).map(function(r){return r.emp_name;}))
+    .forEach(function(n){var k=String(n||'').trim().toLowerCase();if(k&&!seen[k]){seen[k]=1;out.push(n);}});
+  return out;
+}
 var TEAM_TARGETS={'Leon Kotse':13333.33,'Mandla Zulu':13333.33,'Isaac Modutoane':13333.33};
 var BU_KG_TARGETS={'Laser Cutting':18000};
 var USERS=[
@@ -8081,7 +8092,7 @@ function oLR(id){
       return '<option value="'+t+'">';}).join('')+'</datalist>'
   +'<div style="font-size:10px;color:#8A94A0;margin-top:3px">The Production Report groups '
   +'people by this, so keep to the list where one fits.</div></div><div class="mfr"><label>Business unit</label>'+buS('mLRb',r.bu)+'</div></div>'
-  +'<div class="f2"><div class="mfr"><label>Team (Fabrication only)</label><select id="mLRteam"><option value="">— No team —</option>'+CAPTAINS.map(function(c){return '<option value="'+c+'"'+(r.team===c?' selected':'')+'>'+c+'’s team</option>';}).join('')+'</select></div>'
+  +'<div class="f2"><div class="mfr"><label>Team</label><select id="mLRteam"><option value="">— No team —</option>'+teamHeads().map(function(c){return '<option value="'+c+'"'+(r.team===c?' selected':'')+'>'+c+'’s team</option>';}).join('')+'</select></div>'
   +'<div class="mfr"><label>Engagement date</label><input type="date" id="mLRe" value="'+esc(String(r.engaged_on||'').slice(0,10))+'"></div></div>'
   +'<div class="f2"><div class="mfr"><label>Rate per hour (R excl VAT)</label><input type="text" inputmode="decimal" id="mLRr" value="'+(r.rate||0)+'"></div>'
   +(id?'<div class="mfr"><label>New rate applies from</label><input type="date" id="mLRf" value="'+td()+'"><div style="font-size:10px;color:#8A94A0;margin-top:3px">Only used if you change the rate. Work before this date keeps the old rate.</div></div>':'<div></div>')+'</div>'
@@ -8209,7 +8220,7 @@ function lrRead(wb){
         var st=txt('stat').toLowerCase(),rt=num(g('rate')),ed=lrDate(g('eng'),d1904);
         var bt=lrKey(txt('bu')),bu='',tm=lrKey(txt('team')),team='';
         BUS.forEach(function(b){if(lrKey(b)===bt||(bt==='laser'&&b==='Laser Cutting')||(bt==='wear'&&b==='Wear Protection'))bu=b;});
-        CAPTAINS.forEach(function(x){if(tm&&(lrKey(x)===tm||tm.indexOf(lrKey(x))===0))team=x;});
+        teamHeads().forEach(function(x){if(tm&&(lrKey(x)===tm||tm.indexOf(lrKey(x))===0))team=x;});
         out.push({line:i+1,name:n,alts:[n],code:lrCode(g('code')),rate:rt>0?Math.round(rt*100)/100:null,
           rateBad:c.rate>=0&&String(g('rate')).trim()!==''&&!(rt>0),
           engaged:ed||null,dateBad:ed===false?String(g('eng')):'',
@@ -9723,7 +9734,7 @@ function rProdReport(){
   if(isTeamBU){
     // Group by team captain
     var teams={};
-    CAPTAINS.forEach(function(c){teams[c]={cap:c,hrs:0,kg:0,members:[]};});
+    teamHeads().forEach(function(c){teams[c]={cap:c,hrs:0,kg:0,members:[]};});
     var unassigned={cap:'',hrs:0,kg:0,members:[]};
     emps.forEach(function(e){
       var t=e.team&&teams[e.team]?teams[e.team]:unassigned;
@@ -9731,8 +9742,8 @@ function rProdReport(){
     });
 
     var teamBlocks='';
-    CAPTAINS.forEach(function(c){
-      var t=teams[c];
+    teamHeads().filter(function(c){return CAPTAINS.indexOf(c)>=0||teams[c].members.length;}).forEach(function(c){
+      var t=teams[c],noT=LEADS.indexOf(c)>=0;
       var target=r1((TEAM_TARGETS[c]||0)*proRata);
       var pct=target>0?Math.round(t.kg/target*100):0;
       var kgh=t.hrs>0?r1(t.kg/t.hrs):0;
@@ -9749,8 +9760,8 @@ function rProdReport(){
       +'<td style="padding:9px 12px;text-align:center;font-family:monospace;font-weight:700;border-bottom:1px solid var(--border)">'+r1(t.hrs)+'</td>'
       +'<td style="padding:9px 12px;text-align:center;font-family:monospace;font-weight:700;color:#276749;border-bottom:1px solid var(--border)">'+r1(t.kg)+'</td>'
       +'<td style="padding:9px 12px;text-align:center;font-family:monospace;font-weight:600;border-bottom:1px solid var(--border)">'+kgh+'</td>'
-      +'<td style="padding:9px 12px;text-align:center;font-family:monospace;border-bottom:1px solid var(--border);color:#718096">'+target+'</td>'
-      +'<td style="padding:9px 12px;border-bottom:1px solid var(--border);white-space:nowrap"><span style="font-family:monospace;font-weight:700;color:'+pctCol(pct)+'">'+pct+'%</span>'+bar(pct)+'</td></tr>'
+      +'<td style="padding:9px 12px;text-align:center;font-family:monospace;border-bottom:1px solid var(--border);color:#718096">'+(noT?'\u2014':target)+'</td>'
+      +'<td style="padding:9px 12px;border-bottom:1px solid var(--border);white-space:nowrap">'+(noT?'<span style="color:#718096;font-size:11px">no target</span>':'<span style="font-family:monospace;font-weight:700;color:'+pctCol(pct)+'">'+pct+'%</span>'+bar(pct))+'</td></tr>'
       +memberRows;
     });
     if(unassigned.members.length){
@@ -14685,7 +14696,7 @@ function renderStageTable(){
   if(!host)return;
   var lib=stageLibrary();
   var dl='<datalist id="stageLib">'+lib.map(function(n){return '<option value="'+n+'">';}).join('')+'</datalist>';
-  var emps=lrates.filter(function(r){return r.active;}).map(function(r){return '<option value="'+r.emp_name+'">';}).join('');
+  var emps=assignNames().map(function(n){return '<option value="'+esc(n)+'">';}).join('');
 
   if(!_stageBuf.length){
     host.innerHTML=dl+'<div style="border:1px dashed var(--border);border-radius:8px;padding:22px;text-align:center;color:#a0aec0;font-size:12px">No stages yet &mdash; click <strong>+ Add stage</strong> or load the standard sequence.</div>';
@@ -15081,7 +15092,7 @@ function oPlannerAdd(){
   if(buScoped())avail=avail.filter(function(o){return inMyBUs(o.bu);});
   if(!avail.length){toast('No unscheduled open jobs available','i');return;}
   var opts=avail.map(function(o){return '<option value="'+o.ref+'">'+o.ref+' — '+o.client+' ('+o.bu+')</option>';}).join('');
-  var empList=lrates.filter(function(r){return r.active;}).map(function(r){return '<option value="'+r.emp_name+'">';}).join('');
+  var empList=assignNames().map(function(n){return '<option value="'+esc(n)+'">';}).join('');
 
   openM('<div class="mtitle">Add job to planner</div>'
   +'<div class="mfr"><label>Job (MM Number)</label><select id="plJob">'+opts+'</select></div>'
@@ -15117,7 +15128,7 @@ function oPlannerEdit(id){
   var autoP=plannerAutoPct(it.job_ref);
   var ov=+it.progress_override;
   var hasOv=!isNaN(ov)&&ov>=0;
-  var empList=lrates.filter(function(r){return r.active;}).map(function(r){return '<option value="'+r.emp_name+'">';}).join('');
+  var empList=assignNames().map(function(n){return '<option value="'+esc(n)+'">';}).join('');
 
   openM('<div class="mtitle">Edit planner entry — '+it.job_ref+'</div>'
   +'<div style="background:#f4f6f9;border-radius:6px;padding:9px 12px;font-size:11px;color:#718096;margin-bottom:13px">'+(o?o.client+' &nbsp;|&nbsp; '+o.bu+' &nbsp;|&nbsp; '+R(+o.order_val||0):'Order not found')+'</div>'
@@ -16307,7 +16318,7 @@ function oWIP(id){
   var owners={},reg={};
   eusers.forEach(function(u){if(u.active&&u.name){owners[u.name]=1;reg[u.name]=u;}});
   orders.forEach(function(x){if(x.wip_owner)owners[x.wip_owner]=1;});
-  CAPTAINS.forEach(function(x){owners[x]=1;});
+  teamHeads().forEach(function(x){owners[x]=1;});
   var olist=Object.keys(owners).sort();
   var cw=o.wip_owner||'';
   var warn=cw&&!reg[cw]
