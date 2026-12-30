@@ -15,10 +15,13 @@
 (function(){
 'use strict';
 
-/* Who may sign a hold point. Tian is on this list so he can test the
-   module; a sign-off he gives is recorded in his own name, not Jason's.
-   Take him off and the control narrows back to one signer. */
-var QC_SUP   = ['jason','tian'];
+/* Who may sign a hold point and release a gate. Jason is the signer; Tian
+   and Eben stand in when he is not there, and what they sign is recorded in
+   their own name, not his. Take a login off and the control narrows. */
+var QC_SUP   = ['jason','tian','draughting'];
+/* Eben signs in on the draughting login, whose name is only "Draughting".
+   A signature has to name the person. */
+var SIGN_AS  = {draughting:'Eben Terblanche'};
 var QC_BOSS  = ['tian','draughting','martin'];  /* who may concede       */
 var QC_BLIND = ['sales','sales1','sales2'];     /* who sees none of it   */
 
@@ -56,7 +59,7 @@ function uname(){return (me()&&String(me().u||'').toLowerCase())||'';}
 function isSup(){return QC_SUP.indexOf(uname())>=0;}
 function isBoss(){return QC_BOSS.indexOf(uname())>=0;}
 function canSee(){return !!me()&&QC_BLIND.indexOf(uname())<0;}
-function myName(){return (me()&&me().name)||'';}
+function myName(){return SIGN_AS[uname()]||(me()&&me().name)||'';}
 function initials(n){return String(n||'').split(/\s+/).map(function(w){
   return w[0]||'';}).join('').slice(0,3).toUpperCase();}
 function days(d){if(!d)return null;
@@ -675,20 +678,19 @@ function pReg(){
 function pWho(){
   var sup=supName();
   var signers=function(){
-    var n=supUsers().map(function(x){return x.name;});
+    var n=supUsers().map(function(x){return SIGN_AS[String(x.u).toLowerCase()]||x.name;});
     return n.length?n.join(', '):sup;};
   var rows=[
    ['Sign a QC hold point',signers(),
     signers().indexOf(',')<0?'A sign-off anyone can give is not a control.'
-      :'More than one signer while the module is being tested. Narrow it back to '
-       +sup+' once it is in use.'],
+      :sup+' signs. The others stand in when he is not available, each in their own name.'],
    ['Release a job to the next BU',signers(),'The release stays unavailable until the gate is signed.'],
    ['Record a concession and release anyway','Tian, Eben, Martin',
     'Written to the job with a reason and a name. Never silent.'],
-   ['Raise an NCR',signers()+', Eben','Anyone who finds a problem should be able to record it.'],
+   ['Raise an NCR',signers(),'Anyone who finds a problem should be able to record it.'],
    ['Close an NCR',signers(),'Whoever set the standard verifies it was met.'],
-   ['Upload QC documents',signers(),'Plus Eben for drawings and as-builts.'],
-   ['Generate the client data book',signers()+', Eben','Martin may view it.'],
+   ['Upload QC documents',signers(),''],
+   ['Generate the client data book',signers(),'Martin may view it.'],
    ['Edit the ITP templates',signers()+', Martin','Changing acceptance criteria is itself a quality decision.'],
    ['See the QC board','Everyone except Sales','']
   ];

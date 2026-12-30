@@ -244,7 +244,7 @@ function loadAll(){
   return Promise.all([dbGetAll('leads'),dbGetAll('orders'),dbGetAll('supplier_pos'),dbGetAll('invoices'),dbGet('labour_rates').catch(function(){return[];}),dbGetAll('work_instructions').catch(function(){return[];}),dbGet('month_settings').catch(function(){return[];}),dbGetAll('planner_items').catch(function(){return[];}),dbGetAll('drawings').catch(function(){return[];}),dbGet('bep_data').catch(function(){return[];}),dbGet('projects').catch(function(){return[];}),dbGet('site_instructions').catch(function(){return[];}),dbGet('progress_claims').catch(function(){return[];})]).then(function(res){
     leads=res[0];orders=res[1];spos=res[2];jcs=[];invs=res[3];lrates=(res[4]||[]).map(lrNow);wis=res[5]||[];msettings=res[6]||[];planr=(res[7]||[]).sort(function(a,b){return (+a.seq||0)-(+b.seq||0);});drws=res[8]||[];bepd=res[9]||[];projects=res[10]||[];sis=res[11]||[];pclaims=res[12]||[];
     return Promise.all([loadProc(),loadFin(),loadEU(),loadHO(),loadFleet(),loadFab(),
-      loadProcess(),loadLday(),loadClose(),loadBudget(),loadLaser()]);
+      loadProcess(),loadLday(),loadClose(),loadBudget(),loadLaser(),loadOrdAppr()]);
   }).then(function(){
     mxClear();
     sync(false,'Live');
@@ -1775,15 +1775,31 @@ function budLine(bu,period){
 function normBU(b){return String(b||'').trim().toUpperCase();}
 
 /* the budget for one line of one month; 0 where none was captured */
+/* v121: Corporate sells nothing and makes nothing, so it has one figure a
+   month: what head office may cost. It is kept on the operating-cost line.
+   Everywhere a unit is asked about its material budget, Corporate answers
+   with that figure instead, and measures it against everything spent on it:
+   orders and booked labour together. */
+var CORP='Corporate';
+function isCorp(bu){return normBU(bu)===normBU(CORP);}
+function budCell(b,line){
+  if(line==='opex'&&isCorp(b.bu))return num(b.opex)||num(b.material)+num(b.labour);
+  return num(b[line]);
+}
+function budSpent(bu,period,line){
+  if(line==='labour')return labourCostIn(bu,period);
+  if(line==='opex')return isCorp(bu)?committedIn(bu,period)+labourCostIn(bu,period):0;
+  return committedIn(bu,period);
+}
 function budFor(bu,period,line){
   var b=budLine(bu,period);
   if(!b)return 0;
-  return num(b[line||'material']);
+  return budCell(b,line||'material');
 }
 function budYear(bu,fy,line){
   var t=0,k=normBU(bu);
   bud.forEach(function(b){
-    if(normBU(b.bu)===k&&+b.fy===+fy)t+=num(b[line||'material']);});
+    if(normBU(b.bu)===k&&+b.fy===+fy)t+=budCell(b,line||'material');});
   return t;
 }
 
@@ -1851,18 +1867,19 @@ function budBand(pct){
 /* Everything about one unit, one month, one line, in one object. */
 function budState(bu,period,line){
   line=line||'material';
+  if(line==='material'&&isCorp(bu))line='opex';
   var budget=budFor(bu,period,line);
-  var spent=(line==='labour')?labourCostIn(bu,period):committedIn(bu,period);
+  var spent=budSpent(bu,period,line);
   var fy=fyOf(period);
   var ybudget=budYear(bu,fy,line);
-  var yspent=(line==='labour')?labourCostYear(bu,fy):committedYear(bu,fy);
+  var yspent=0;fyMonths(fy).forEach(function(p){yspent+=budSpent(bu,p,line);});
   /* year to date stops at the month in hand, so a year-end figure is not
      measured against twelve months of budget in February */
   var ytdBudget=0,ytdSpent=0;
   fyMonths(fy).forEach(function(p){
     if(p>period)return;
     ytdBudget+=budFor(bu,p,line);
-    ytdSpent+=(line==='labour')?labourCostIn(bu,p):committedIn(bu,p);
+    ytdSpent+=budSpent(bu,p,line);
   });
   var pct=budget>0?spent/budget*100:(spent>0?999:0);
   var ytdPct=ytdBudget>0?ytdSpent/ytdBudget*100:(ytdSpent>0?999:0);
@@ -2004,6 +2021,8 @@ function yearSummary(fy){
           budgetRev:budgetBUs().reduce(function(a,b){return a+budYear(b,fy,'revenue');},0),
           budgetMat:budgetBUs().reduce(function(a,b){return a+budYear(b,fy,'material');},0),
           budgetLab:budgetBUs().reduce(function(a,b){return a+budYear(b,fy,'labour');},0),
+          budgetCorp:budYear(CORP,fy,'opex'),
+          corp:fyMonths(fy).reduce(function(a,p){return a+budSpent(CORP,p,'opex');},0),
           rec:fyRec(fy)};
 }
 
@@ -2113,6 +2132,7 @@ function jobBudgetStrip(ref){
    +'</div></div></div>';
 }
 
+function budName(b){return esc(b)+(isCorp(b)?'<span style="display:block;font-size:10px;font-weight:400;color:var(--muted)">all costs, orders and labour</span>':'');}
 /* ── the Dashboard card ───────────────────────────────────────────────── */
 function dashBudgetBody(){
   if(!bud.length)
@@ -2150,10 +2170,10 @@ function dashBudgetBody(){
     var m=budState(b,P,'material'), l=budState(b,P,'labour');
     if(!m.hasBudget&&m.spent===0&&l.spent===0)return;
     any=true;
-    h+='<tr><td style="font-weight:600">'+esc(b)+'</td>'
+    h+='<tr><td style="font-weight:600">'+budName(b)+'</td>'
      +'<td class="num">'+R(m.budget)+'</td><td class="num">'+R(m.spent)+'</td>'
      +'<td>'+budBar(m)+'<span style="font-size:10px;color:'+m.band.colour+'">'+budDot(m,true)+' '+budPct(m.pct)+'</span></td>'
-     +'<td class="num" style="color:'+l.band.colour+'">'+budPct(l.pct)+'</td>'
+     +(isCorp(b)?'<td class="num" style="color:#cbd5e0">\u2014</td>':'<td class="num" style="color:'+l.band.colour+'">'+budPct(l.pct)+'</td>')
      +'<td class="num" style="color:'+m.ytdBand.colour+'">'+budPct(m.ytdPct)+'</td></tr>';
   });
   if(!any)h+='<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:16px">Nothing budgeted or committed this month.</td></tr>';
@@ -2231,7 +2251,7 @@ function rBudget(){
       +(fyArchived(y)?' <span style="opacity:.7">archived</span>':'')+'</button>';}).join('')
    +'</div>'
    +'<div style="display:flex;gap:4px;margin-left:8px">'
-   +[['material','Material'],['labour','Labour'],['revenue','Revenue']].map(function(x){
+   +[['material','Material'],['labour','Labour'],['revenue','Revenue'],['opex','Corporate & operating costs']].map(function(x){
      return '<button class="btn btn-sm bline'+(budLineView===x[0]?' btn-p':'')+'" data-line="'+x[0]+'">'+x[1]+'</button>';}).join('')
    +'</div>'
    +(archived?'<span class="badge b-done" style="margin-left:auto">'+FY+' is archived — read only</span>'
@@ -2248,8 +2268,11 @@ function rBudget(){
      +'</div></div>';
 
   /* ── the year in one line ── */
-  var tRev=0,tMat=0,tLab=0,cMat=0,cLab=0;
-  BUS.forEach(function(b){
+  /* trading units on their own; Corporate has its own figure beside them */
+  var UN=BUS.filter(function(b){return !isCorp(b);});
+  var tRev=0,tMat=0,tLab=0,cMat=0,cLab=0,tCorp=budYear(CORP,FY,'opex'),cCorp=0;
+  MS.forEach(function(p){cCorp+=budSpent(CORP,p,'opex');});
+  UN.forEach(function(b){
     tRev+=budYear(b,FY,'revenue');tMat+=budYear(b,FY,'material');tLab+=budYear(b,FY,'labour');
     cMat+=committedYear(b,FY);cLab+=labourCostYear(b,FY);});
   var kpi=function(l,v,s,c){
@@ -2257,17 +2280,24 @@ function rBudget(){
      +'<div class="kpi-v" style="color:'+(c||'var(--navy)')+'">'+v+'</div>'
      +'<div class="kpi-s">'+s+'</div></div>';};
   h+='<div class="kpis">'
-   +kpi('Revenue budget '+FY,R(tRev),'across '+BUS.length+' business units')
+   +kpi('Revenue budget '+FY,R(tRev),'across '+UN.length+' business unit'+(UN.length===1?'':'s'))
    +kpi('Material budget',R(tMat),R(cMat)+' committed',
         budBand(tMat>0?cMat/tMat*100:0).colour)
    +kpi('Labour budget',R(tLab),R(cLab)+' booked',
         budBand(tLab>0?cLab/tLab*100:0).colour)
+   +kpi('Corporate cost budget',R(tCorp),
+        tCorp>0?R(cCorp)+' spent':cCorp>0?R(cCorp)+' spent with no budget':'Not imported yet',
+        budBand(tCorp>0?cCorp/tCorp*100:0).colour)
    +kpi('Gross margin budgeted',R(tRev-tMat-tLab),
-        tRev>0?N2((tRev-tMat-tLab)/tRev*100).replace('.',',')+'% of revenue':'—')
+        (tRev>0?N2((tRev-tMat-tLab)/tRev*100).replace('.',',')+'% of revenue':'—')
+        +(tCorp>0?' · '+R(tRev-tMat-tLab-tCorp)+' after corporate costs':''))
    +'</div>';
 
   /* ── the grid ── */
-  var LBL={material:'Material',labour:'Labour',revenue:'Revenue'};
+  var LBL={material:'Material',labour:'Labour',revenue:'Revenue',opex:'Corporate and operating cost'};
+  /* Corporate only has the one line, and it is always offered there so a
+     figure can be typed in without an import */
+  var GR=budLineView==='opex'?UN.concat([CORP]):UN;
   h+='<div class="card" style="margin-bottom:13px"><div class="card-hd">'
    +'<h3>'+LBL[budLineView]+' budget by business unit, '+FY+'</h3>'
    +'<div class="card-hd-r" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">'
@@ -2284,7 +2314,10 @@ function rBudget(){
       +(cur?'this month':'')+'</span></th>';}).join('')
    +'<th class="num" style="min-width:96px">Year</th></tr></thead><tbody>';
 
-  BUS.forEach(function(b){
+  /* what a unit actually spends on running costs is not captured here, so
+     no percentage is shown against it. Corporate's is. */
+  var noUse=function(b){return budLineView==='revenue'||(budLineView==='opex'&&!isCorp(b));};
+  GR.forEach(function(b){
     h+='<tr><td style="font-weight:600">'+esc(b)+'</td>';
     MS.forEach(function(p){
       var st=budState(b,p,budLineView);
@@ -2295,10 +2328,10 @@ function rBudget(){
           +'" data-val="'+num(st.budget)+'" tabindex="0" style="cursor:text;'
           :'style="')
        +(cur?'background:#eef4fa;':'')+'" title="'+esc(b+' '+p+' — '+LBL[budLineView]
-          +' budget '+R(st.budget)+', '+(budLineView==='revenue'?'':R(st.spent)+' used, ')
-          +(budLineView==='revenue'?'':Math.round(st.pct)+'% of the month'))+'">'
+          +' budget '+R(st.budget)+', '+(noUse(b)?'':R(st.spent)+' used, ')
+          +(noUse(b)?'':Math.round(st.pct)+'% of the month'))+'">'
        +cell
-       +(budLineView!=='revenue'&&st.budget>0
+       +(!noUse(b)&&st.budget>0
          ?'<span style="display:block;font-size:10px;color:'+st.band.colour+'">'+budDot(st,true)+' '+Math.round(st.pct)+'%</span>'
          :'')
        +'</td>';
@@ -2308,9 +2341,9 @@ function rBudget(){
   });
   h+='<tr style="background:#f7fafc;font-weight:700"><td>Total</td>'
    +MS.map(function(p){
-     var t=0;BUS.forEach(function(b){t+=budFor(b,p,budLineView);});
+     var t=0;GR.forEach(function(b){t+=budFor(b,p,budLineView);});
      return '<td class="num">'+budN(t)+'</td>';}).join('')
-   +'<td class="num">'+budN(BUS.reduce(function(a,b){return a+budYear(b,FY,budLineView);},0))+'</td></tr>'
+   +'<td class="num">'+budN(GR.reduce(function(a,b){return a+budYear(b,FY,budLineView);},0))+'</td></tr>'
    +'</tbody></table></div></div>';
 
   /* ── this month, unit by unit ── */
@@ -2343,14 +2376,15 @@ function rBudgetMonth(FY,nowP,BUS){
     if(!m.hasBudget&&!l.hasBudget&&m.spent===0&&l.spent===0)return;
     any=true;
     h+='<tr>'
-     +'<td style="font-weight:600">'+esc(b)+'</td>'
+     +'<td style="font-weight:600">'+budName(b)+'</td>'
      +'<td class="num">'+R(m.budget)+'</td>'
      +'<td class="num">'+R(m.spent)+'</td>'
      +'<td class="num" style="color:'+(m.left<0?'#C0392B':'var(--text)')+'">'+R(m.left)+'</td>'
      +'<td>'+budBar(m)+'<span style="font-size:10px;color:'+m.band.colour+'">'+budDot(m,true)+' '+budPct(m.pct)+'</span></td>'
-     +'<td class="num">'+R(l.budget)+'</td>'
+     +(isCorp(b)?'<td colspan="3" style="text-align:center;font-size:11px;color:var(--muted)">counted in the cost figure</td>'
+      :'<td class="num">'+R(l.budget)+'</td>'
      +'<td class="num">'+R(l.spent)+'</td>'
-     +'<td>'+budBar(l)+'<span style="font-size:10px;color:'+l.band.colour+'">'+budDot(l,true)+' '+budPct(l.pct)+'</span></td>'
+     +'<td>'+budBar(l)+'<span style="font-size:10px;color:'+l.band.colour+'">'+budDot(l,true)+' '+budPct(l.pct)+'</span></td>')
      +'<td class="num" style="color:'+m.ytdBand.colour+'">'+budPct(m.ytdPct)
        +'<span style="display:block;font-size:10px;color:var(--muted)">'+R(m.ytdSpent)+' of '+R(m.ytdBudget)+'</span></td>'
      +'</tr>';
@@ -2373,7 +2407,7 @@ function rBudgetMonth(FY,nowP,BUS){
      +'. Set a figure on the grid above, or every rand that unit spends sits outside the budget.'
      +(red.length?' '+red.join(', ')+' '+(red.length===1?'is':'are')+' also inside the last 5%.':'');
   else if(red.length)
-    note='<b>'+red.join(', ')+' '+(red.length===1?'is':'are')+' inside the last 5% of the month’s material budget.</b> '
+    note='<b>'+red.join(', ')+' '+(red.length===1?'is':'are')+' inside the last 5% of the month’s budget.</b> '
      +'New MM numbers in '+(red.length===1?'that unit':'those units')+' raise an over-expenditure for you or Hennie to release. '
      +'Nothing is stopped — the Buyer is warned and the request comes to the Dashboard.';
   else if(orange.length)
@@ -2446,6 +2480,8 @@ function rBudgetYearEnd(FY){
        S.material>S.budgetMat&&S.budgetMat>0?'#C0392B':'var(--navy)')
    +jfTile('Labour',R(S.labour),'against '+R(S.budgetLab)+' budgeted',
        S.labour>S.budgetLab&&S.budgetLab>0?'#C0392B':'var(--navy)')
+   +(S.budgetCorp||S.corp?jfTile('Corporate costs',R(S.corp),'against '+R(S.budgetCorp)+' budgeted',
+       S.corp>S.budgetCorp&&S.budgetCorp>0?'#C0392B':'var(--navy)'):'')
    +jfTile('Would carry over',String(S.carry),'jobs still open, and '+S.leads+' lead'+(S.leads===1?'':'s')+' or quotes')
    +'</div>';
   if(arch){
@@ -2535,7 +2571,7 @@ function budRaise(opts){
     +(w.noBudget
       ?'<b>No budget has been captured for '+esc(bu)+' in '+fdMon(per)+'.</b> '
        +'Anything committed here is outside the budget until a figure is set on the Budget tab.'
-      :'<b>'+esc(bu)+' has '+R(w.before.left)+' left of a '+R(w.before.budget)+' '+line+' budget for '+fdMon(per)+'.</b><br>'
+      :'<b>'+esc(bu)+' has '+R(w.before.left)+' left of a '+R(w.before.budget)+' '+(w.before.line==='opex'?'cost':line)+' budget for '+fdMon(per)+'.</b><br>'
        +'This would add '+R(amt)+', taking the month to <b>'+Math.round(w.pct)+'%</b>'
        +(w.over?' and <b style="color:#C0392B">'+R(w.overBy)+' over</b>.':'.'))
     +'</div>'
@@ -2772,11 +2808,12 @@ var BUD_SHEET_BU={
   'wear':'Wear Protection','wear protection':'Wear Protection'};
 /* Sheets that are not a trading unit and must not be imported as one. */
 var BUD_SKIP=['front','summary','parameters','annual','capital','quaterly',
-  'quarterly','costs','salaries','corporate','mine minerals','charts'];
+  'quarterly','costs','salaries','mine minerals','charts'];
 
 function budBUFromSheet(name){
   var k=String(name||'').trim().toLowerCase();
   if(BUD_SKIP.indexOf(k)>=0)return null;
+  if(/^(corporate|head ?office)\b/.test(k))return CORP;
   if(BUD_SHEET_BU[k])return BUD_SHEET_BU[k];
   /* a sheet named exactly as the platform names the unit */
   var hit=null;
@@ -2826,7 +2863,7 @@ function budYearSane(y){
   return y>=now-15&&y<=now+15;
 }
 
-function budReadUnitSheet(rows,bu){
+function budMonthCols(rows){
   /* The month headings: the row with the most month-looking cells, but it
      has to look like a heading row — at least three months, all in sane
      years, and no more than two years between the first and the last. A
@@ -2842,7 +2879,11 @@ function budReadUnitSheet(rows,bu){
     if(Math.max.apply(null,ys)-Math.min.apply(null,ys)>2)continue;
     if(cols.length>best.cols.length)best={row:r,cols:cols};
   }
-  if(best.cols.length<3)return null;
+  return best.cols.length<3?null:best.cols;
+}
+function budReadUnitSheet(rows,bu){
+  var best={cols:budMonthCols(rows)};
+  if(!best.cols)return null;
 
   /* the line labels: column D in this workbook, but found rather than assumed */
   var want={revenue:/^total revenue/i, labour:/^labour$/i,
@@ -2881,6 +2922,39 @@ function budReadUnitSheet(rows,bu){
   return out.length?out:null;
 }
 
+/* ── the Corporate sheet ──────────────────────────────────────────────────
+   Same months across the top, but only costs down the side, so it is read
+   for one total. The line is looked for by name, most exact first, and the
+   preview says which one was used. With no total line it is not guessed at
+   by adding rows up, because subtotals would be counted twice. */
+var CORP_TOTALS=[/^total (corporate|head ?office)( (costs?|expenses?|expenditure|overheads?))?$/i,
+  /^total (operating|overhead|admin\w*|fixed) (costs?|expenses?|expenditure)$/i,
+  /^total (costs?|expenses?|expenditure|overheads?)$/i,/^(grand )?total$/i];
+function budReadCorpSheet(rows){
+  var cols=budMonthCols(rows);
+  if(!cols)return {why:'no row of months was found near the top'};
+  var line=null,name='',totals=[],rev=null;
+  rows.forEach(function(row,r){
+    for(var c=0;c<Math.min((row||[]).length,8);c++){
+      var l=String(row[c]===null||row[c]===undefined?'':row[c]).replace(/\s+/g,' ').replace(/[:\s]+$/,'').trim();
+      if(/total/i.test(l)&&totals.indexOf(l)<0)totals.push(l);
+      if(rev===null&&/^total (revenue|income|sales|turnover)/i.test(l))rev=r;
+    }});
+  CORP_TOTALS.forEach(function(rx){
+    if(line!==null)return;
+    rows.forEach(function(row,r){
+      for(var c=0;c<Math.min((row||[]).length,8);c++){
+        var l=String(row[c]===null||row[c]===undefined?'':row[c]).replace(/\s+/g,' ').replace(/[:\s]+$/,'').trim();
+        if(rx.test(l)&&cols.some(function(x){return budCellNum(row[x.c]);})){line=r;name=l;return;}}});});
+  if(line===null)return {why:'no total cost line was found'
+    +(totals.length?'. Lines with "total" on that sheet: '+totals.slice(0,6).join(', '):'')};
+  var sum=0,out=cols.map(function(x){var v=budCellNum((rows[line]||[])[x.c]);sum+=v;
+    return {bu:CORP,period:x.p,fy:+x.p.slice(0,4),revenue:0,material:0,labour:0,cos:0,opex:v,netprofit:0,tonnes:0};});
+  if(sum<0)out.forEach(function(r){r.opex=-r.opex;});     /* costs shown as minuses */
+  return {rows:out,line:name,
+    revenue:rev===null?0:cols.reduce(function(a,x){return a+budCellNum((rows[rev]||[])[x.c]);},0)};
+}
+
 /* ── reading a plain sheet of columns ─────────────────────────────────── */
 function budReadFlat(rows){
   if(!rows.length)return null;
@@ -2894,11 +2968,11 @@ function budReadFlat(rows){
       else if(/^revenue|^income|^sales/.test(h))m.revenue=c;
       else if(/^material|^purchases/.test(h))m.material=c;
       else if(/^labour|^labor/.test(h))m.labour=c;
-      else if(/^(opex|operating costs?)$/.test(h))m.opex=c;
+      else if(/^(opex|operating costs?|corporate costs?|costs?|total costs?)$/.test(h))m.opex=c;
       else if(/^tonn/.test(h))m.tonnes=c;
     });
     if(m.bu!==undefined&&m.period!==undefined
-       &&(m.material!==undefined||m.labour!==undefined||m.revenue!==undefined)){
+       &&(m.material!==undefined||m.labour!==undefined||m.revenue!==undefined||m.opex!==undefined)){
       hdr=r;map=m;break;}
   }
   if(hdr<0)return null;
@@ -2910,6 +2984,10 @@ function budReadFlat(rows){
     if(!bu||!per)continue;
     var pick=function(k){return map[k]===undefined?0:budCellNum(row[map[k]]);};
     var mat=pick('material'), lab=pick('labour');
+    if(isCorp(bu)){
+      out.push({bu:CORP,period:per,fy:+per.slice(0,4),revenue:0,material:0,labour:0,cos:0,
+        opex:pick('opex')||mat+lab,netprofit:0,tonnes:0});
+      continue;}
     out.push({bu:bu,period:per,fy:+per.slice(0,4),
       revenue:pick('revenue'),material:mat,labour:lab,cos:mat+lab,
       opex:pick('opex'),netprofit:0,tonnes:pick('tonnes')});
@@ -2919,10 +2997,21 @@ function budReadFlat(rows){
 
 /* ── the whole workbook ───────────────────────────────────────────────── */
 function budReadWorkbook(wb){
-  var all=[], sheets=[], skipped=[];
+  var all=[], sheets=[], skipped=[], corp=null;
   wb.SheetNames.forEach(function(nm){
     var rows=XLSX.utils.sheet_to_json(wb.Sheets[nm],{header:1,raw:true,defval:null});
     var bu=budBUFromSheet(nm);
+    if(bu===CORP){
+      var cs=budReadCorpSheet(rows);cs.sheet=nm;
+      if(cs.rows&&!(corp&&corp.rows)){all=all.concat(cs.rows);sheets.push(nm+' → Corporate costs ('+cs.rows.length+' months)');}
+      else if(!cs.rows){
+        /* it may be a plain table instead */
+        var cf=budReadFlat(rows);
+        if(cf&&cf.length){all=all.concat(cf);sheets.push(nm+' → '+cf.length+' rows');return;}
+        skipped.push(nm+' — '+cs.why);}
+      if(!corp||!corp.rows)corp=cs;
+      return;
+    }
     if(bu){
       var got=budReadUnitSheet(rows,bu);
       if(got&&got.length){all=all.concat(got);sheets.push(nm+' → '+bu+' ('+got.length+' months)');}
@@ -2934,7 +3023,7 @@ function budReadWorkbook(wb){
     if(flat&&flat.length){all=all.concat(flat);sheets.push(nm+' → '+flat.length+' rows');}
     else skipped.push(nm);
   });
-  return {rows:all,sheets:sheets,skipped:skipped};
+  return {rows:all,sheets:sheets,skipped:skipped,corp:corp};
 }
 
 /* ── the import screen ────────────────────────────────────────────────── */
@@ -2945,9 +3034,9 @@ function budImportOpen(){
    +'Takes the MMSS budget workbook exactly as it is — a sheet per business unit, '
    +'the months across row 5, the totals down column D. It reads Total Revenue, Labour and '
    +'Total cost of sales, and works material out as cost of sales less labour, the same way '
-   +'the 2027 figures were loaded.'
+   +'the 2027 figures were loaded. A sheet named <b>Corporate</b> is read for its total cost line.'
    +'<br><br>It will also read a plain sheet with columns '
-   +'<b>Business unit, Period, Revenue, Material, Labour</b> if a year was never '
+   +'<b>Business unit, Period, Revenue, Material, Labour, Operating costs</b> if a year was never '
    +'put together in that format.'
    +'<br><br><b>Nothing is saved until you have seen the totals.</b></div>'
    +'<div class="mfr"><label>Workbook (.xlsx, .xlsm or .csv)</label>'
@@ -2997,7 +3086,7 @@ function budStage(got,fileName){
   rows.forEach(function(r){
     var hit=null;
     platform.forEach(function(b){if(!hit&&normBU(b)===normBU(r.bu))hit=b;});
-    if(hit){r.bu=hit;known[hit]=1;}else unknown[r.bu]=1;});
+    if(hit){r.bu=hit;known[hit]=1;}else if(isCorp(r.bu))known[CORP]=1;else unknown[r.bu]=1;});
   /* One unit, one month, once. A workbook that carries the same month on
      two sheets, or a sheet read twice, used to send both to the database in
      one request — which Postgres refuses outright with "ON CONFLICT DO
@@ -3045,18 +3134,24 @@ function budPreviewHtml(st,got){
    +'<div style="font-size:12px;font-weight:700;color:var(--navy);margin-bottom:8px">'
    +st.rows.length+' rows read from '+esc(st.file)+'</div>'
    +'<div class="tw tw-compact"><table><thead><tr><th>Year</th><th class="num">Rows</th>'
-   +'<th class="num">Revenue</th><th class="num">Material</th><th class="num">Labour</th>'
+   +'<th class="num">Revenue</th><th class="num">Material</th><th class="num">Labour</th><th class="num">Corporate costs</th>'
    +'</tr></thead><tbody>';
   st.years.forEach(function(y){
-    var R2_=0,M=0,L=0,n=0;
-    st.rows.forEach(function(r){if(r.fy===y){R2_+=r.revenue;M+=r.material;L+=r.labour;n++;}});
+    var R2_=0,M=0,L=0,C=0,n=0;
+    st.rows.forEach(function(r){if(r.fy===y){if(isCorp(r.bu))C+=r.opex;R2_+=r.revenue;M+=r.material;L+=r.labour;n++;}});
     h+='<tr'+(fyArchived(y)?' style="background:#FFF5F5"':'')+'>'
      +'<td style="font-weight:600">'+y+(fyArchived(y)?' <span class="badge b-lost">archived</span>':'')+'</td>'
      +'<td class="num">'+n+'</td><td class="num">'+R(R2_)+'</td>'
-     +'<td class="num">'+R(M)+'</td><td class="num">'+R(L)+'</td></tr>';});
+     +'<td class="num">'+R(M)+'</td><td class="num">'+R(L)+'</td><td class="num">'+(C?R(C):'\u2014')+'</td></tr>';});
   h+='</tbody></table></div>'
    +'<div style="font-size:12px;color:#4a5568;margin-top:10px;line-height:1.7">'
    +'<b>Units:</b> '+esc(st.units.join(', '))+'.'
+   +(got&&got.corp?(got.corp.rows
+     ?'<br><b>Corporate costs</b> read from the line \u201c'+esc(got.corp.line)+'\u201d on the sheet '+esc(got.corp.sheet)+'.'
+      +(got.corp.revenue?' <b style="color:#C0392B">That sheet also carries '+R(got.corp.revenue)+' of revenue.</b> If it is the '
+        +'whole company added together and not head office alone, cancel: its costs would be counted twice.':'')
+     :st.units.indexOf(CORP)>=0?''
+     :'<br><b style="color:#C0392B">Corporate costs were not read from the sheet '+esc(got.corp.sheet)+':</b> '+esc(got.corp.why)+'.'):'')
    +(st.unknown.length
      ?'<br><span style="color:#B45309"><b>New to the platform:</b> '+esc(st.unknown.join(', '))
       +' — these will be created as business units on the budget.</span>':'')
@@ -3191,8 +3286,8 @@ function budSaveOne(bu,per,line,v){
 function budExcel(){
   var FY=budFY||curFY(), MS=fyMonths(FY), rows=[];
   budgetBUs().forEach(function(b){
-    ['revenue','material','labour'].forEach(function(ln){
-      var r={bu:b,line:ln.charAt(0).toUpperCase()+ln.slice(1)};
+    (isCorp(b)?['opex']:['revenue','material','labour','opex']).forEach(function(ln){
+      var r={bu:b,line:ln==='opex'?'Operating costs':ln.charAt(0).toUpperCase()+ln.slice(1)};
       var t=0;
       MS.forEach(function(p){var v=budFor(b,p,ln);r[p]=Math.round(v);t+=v;});
       r.year=Math.round(t);rows.push(r);
@@ -7380,6 +7475,7 @@ function rBuyer(){
   var tot=spos.reduce(function(s,p){return s+(+p.amount||0);},0);
   var pend=spos.filter(function(p){return !p.received;}).reduce(function(s,p){return s+(+p.amount||0);},0);
   return '<div class="kpis"><div class="kpi cn"><div class="kpi-l">Supplier POs</div><div class="kpi-v">'+spos.length+'</div></div><div class="kpi cgo"><div class="kpi-l">Total committed</div><div class="kpi-v">'+R(tot)+'</div></div><div class="kpi ca"><div class="kpi-l">Pending delivery</div><div class="kpi-v">'+spos.filter(function(p){return !p.received;}).length+'</div><div class="kpi-s">'+R(pend)+'</div></div><div class="kpi cg"><div class="kpi-l">Received</div><div class="kpi-v">'+spos.filter(function(p){return p.received;}).length+'</div></div></div>'
+  +rOrdAppr()
   +'<div class="card"><div class="card-hd"><h3>Supplier purchase orders</h3><div class="card-hd-r"><button class="btn btn-p btn-sm" id="addSPOBtn">+ Add PO</button><button class="btn btn-e" id="expBuyerBtn">&#8595; Excel</button></div></div>'
   +'<div class="toolbar"><input type="text" id="bs" placeholder="Search SPO, job, supplier..."><select id="bbu"><option value="">All BUs</option>'+BUS.map(function(b){return '<option>'+b+'</option>';}).join('')+'</select><select id="bst"><option value="">All statuses</option><option value="received">Received</option><option value="pending">Pending</option></select></div>'
   +'<div class="tw"><table><thead><tr><th>SPO ref</th><th>Job #</th><th>BU</th><th>Supplier</th><th>Description</th><th>Amount</th><th>Ordered</th><th>Status</th><th>Actions</th></tr></thead><tbody id="btb">'+rSPOrows()+'</tbody></table></div></div>';
@@ -19730,6 +19826,9 @@ function oEndUser(id){
    +'</select><div style="font-size:11px;color:var(--muted);line-height:1.55;margin-top:4px">'
    +'What a supplier was paid is commercial detail. Leave this off for anyone who only needs to know '
    +'what to do and by when.</div></div>'
+   +'<div class="mfr"><label>May approve orders when Tian cannot</label><select id="euOA">'
+     +'<option value="0"'+(u.can_order_approve===true?'':' selected')+'>No</option>'
+     +'<option value="1"'+(u.can_order_approve===true?' selected':'')+'>Yes \u2014 stands in for Tian</option></select></div>'
    +'<div class="mfr"><label>Status</label><select id="euA">'
      +'<option value="1"'+(u.active!==false?' selected':'')+'>Active</option>'
      +'<option value="0"'+(u.active===false?' selected':'')+'>Inactive — keep on file, stop assigning</option></select></div>'
@@ -19756,11 +19855,12 @@ function oEndUser(id){
            access_code:gv('euC').trim(),can_edit:gv('euCE')==='1',
            notify:gv('euNo')==='1',active:gv('euA')==='1',notes:gv('euNt'),
            see_lines:gv('euSL')==='1',login:gv('euLg').trim().toLowerCase()};
+    if(gv('euOA')==='1'||u.can_order_approve===true)b.can_order_approve=gv('euOA')==='1';
     if(!b.name){toast('A name is needed','e');return;}
     if(!b.email){toast('An email address is needed — that is how summaries reach them','e');return;}
     if(b.bu2&&b.bu2===b.bu)b.bu2='';
     var chg=[];
-    if(!isNew)['name','job_title','email','phone','bu','bu2','access_code','can_edit','notify','active'].forEach(function(k){
+    if(!isNew)['name','job_title','email','phone','bu','bu2','access_code','can_edit','notify','active'].concat('can_order_approve' in b?['can_order_approve']:[]).forEach(function(k){
       var was=u[k]===undefined?'':u[k],now=b[k];
       if(String(was)!==String(now))chg.push(k.replace(/_/g,' ')+': '+(String(was)||'blank')+' → '+(String(now)||'blank'));});
     var q=isNew?dbPost('end_users',[b]):dbPatch('end_users','id=eq.'+id,b);
@@ -23528,6 +23628,177 @@ function sageCommit(){
 }
 
 /* ══════════════════════════════════════════════════════════════════════
+   v121 — ORDER APPROVAL AND RELEASE
+   The approval half of procurement, ahead of the Procurement tab that will
+   place orders with suppliers from here. A request is raised on the Buyer
+   Sheet and decided there.
+
+     up to the limit     one approval releases it: Tian, or Lize for him
+     above the limit     Tian or Lize first, then Martin gives the release
+
+   Nothing else reads it yet: a purchase order can still be captured without
+   one. oaReleased(ref) is the question the Procurement tab will ask.
+   ══════════════════════════════════════════════════════════════════════ */
+var OA_LIMIT=100000;                       /* R excl VAT. Above it, Martin */
+var OA_FIRST=['tian'], OA_SECOND=['drawing'], OA_FINAL=['martin'];
+var oappr=[], oaMissing=false;
+function oaLogin(){return String((cUser&&cUser.u)||'').toLowerCase();}
+function oaIsFirst(){return OA_FIRST.indexOf(oaLogin())>=0;}
+/* Lize by her login, or by the tick on her end-user record */
+function oaIsSecond(){
+  if(!cUser)return false;
+  return OA_SECOND.indexOf(oaLogin())>=0||(euSelf()||{}).can_order_approve===true;}
+function oaIsFinal(){return OA_FINAL.indexOf(oaLogin())>=0;}
+function oaMayAny(){return !!cUser&&(oaIsFirst()||oaIsSecond()||oaIsFinal());}
+/* may this person take the step the request is standing on? */
+function oaMay(a){
+  if(!a)return false;
+  if(a.status==='Pending')return oaIsFirst()||oaIsSecond();
+  if(a.status==='Final')return oaIsFinal();
+  return false;
+}
+function oaReleased(ref){
+  return oappr.some(function(a){return a.status==='Released'&&(a.req_no===ref||(a.po_no&&a.po_no===ref));});}
+function loadOrdAppr(){
+  return dbGetAll('order_approvals').then(function(r){oappr=r||[];oaMissing=false;})
+    .catch(function(e){console.warn('order_approvals:',e&&e.message);oappr=[];oaMissing=true;});
+}
+function oaBadge(a){
+  return a.status==='Released'?'<span class="badge b-done">released</span>'
+    :a.status==='Declined'?'<span class="badge b-lost">declined</span>'
+    :a.status==='Final'?'<span class="badge b-prog">waiting on Martin</span>'
+    :'<span class="badge b-open">waiting on Tian</span>';
+}
+function oaSteps(a){
+  var L=[];
+  if(a.first_by)L.push('Approved by '+a.first_by+' '+fd(String(a.first_at||'').slice(0,10)));
+  if(a.final_by)L.push('Released by '+a.final_by+' '+fd(String(a.final_at||'').slice(0,10)));
+  if(a.declined_by)L.push('Declined by '+a.declined_by+(a.decline_note?': '+a.decline_note:''));
+  return L;
+}
+function rOrdAppr(){
+  var open=oappr.filter(function(a){return a.status==='Pending'||a.status==='Final';})
+      .sort(function(a,b){return String(a.raised_at||'').localeCompare(String(b.raised_at||''));}),
+    done=oappr.filter(function(a){return a.status==='Released'||a.status==='Declined';})
+      .sort(function(a,b){return String(b.raised_at||'').localeCompare(String(a.raised_at||''));}).slice(0,25);
+  var h='<div class="card" id="oaCard" style="margin-bottom:13px"><div class="card-hd"><h3>Order approvals</h3><div class="card-hd-r">'
+   +(open.length?'<span class="badge b-lost">'+open.length+' waiting</span> ':'')
+   +'<button class="btn btn-sm btn-p" id="oaNew">+ Request approval</button></div></div>';
+  if(oaMissing)
+    return h+'<div class="empty">Run MM_Platform_v140_order_approvals.sql in Supabase to switch this on.</div></div>';
+  if(!open.length&&!done.length)
+    h+='<div class="empty" style="padding:20px">No orders have been sent for approval yet.</div>';
+  else h+='<div class="tw" style="max-height:340px"><table><thead><tr><th>Request</th><th>PO</th><th>MM</th><th>Supplier</th>'
+   +'<th>Description</th><th class="num">Excl VAT</th><th>Raised by</th><th>State</th><th></th></tr></thead><tbody>'
+   +open.concat(done).map(function(a){
+     var s=oaSteps(a);
+     return '<tr'+(oaMay(a)?' style="background:#fffbeb"':'')+'><td class="mono">'+esc(a.req_no)+'</td>'
+      +'<td class="mono">'+esc(a.po_no||'\u2014')+'</td><td class="mono">'+esc(a.job_ref||'\u2014')+'</td>'
+      +'<td>'+esc(a.supplier||'')+'</td><td style="max-width:240px;font-size:12px">'+esc(String(a.descr||'').slice(0,120))+'</td>'
+      +'<td class="num" style="font-weight:600">'+R(num(a.amount))+'</td>'
+      +'<td style="font-size:12px">'+esc(a.raised_by||'')+'<div style="font-size:11px;color:var(--muted)">'+fd(String(a.raised_at||'').slice(0,10))+'</div></td>'
+      +'<td>'+oaBadge(a)+(s.length?'<div style="font-size:11px;color:var(--muted);max-width:230px">'+s.map(esc).join('<br>')+'</div>':'')+'</td>'
+      +'<td><button class="btn btn-sm'+(oaMay(a)?' btn-p':'')+' oaOpen" data-id="'+esc(a.id)+'">'+(oaMay(a)?'Review':'Open')+'</button></td></tr>';}).join('')
+   +'</tbody></table></div>';
+  return h+dFoot('Up to '+R(OA_LIMIT)+' excl VAT, Tian approves and releases, or Lize if he cannot. '
+    +'Above that, Tian or Lize approves first and Martin gives the final release. '
+    +'This is a record for now: it does not stop a purchase order from being captured.')+'</div>';
+}
+
+/* ── asking ──────────────────────────────────────────────────────────── */
+function oaRaise(){
+  var f=function(l,id,x){return '<div class="mfr"><label>'+l+'</label><input id="'+id+'" '+(x||'')+'></div>';};
+  openM('<div class="mtitle">Request order approval</div>'
+   +'<div class="f2">'+f('MM number','oaRef','placeholder="Leave blank if not for a job"')
+     +'<div class="mfr"><label>Business unit</label><select id="oaBU"><option value="">From the MM number</option>'+buO('')+'</select></div></div>'
+   +f('Supplier','oaSup','list="oaSupL"')
+   +'<datalist id="oaSupL">'+sups.filter(function(s){return !supBlocked(s);}).slice(0,300).map(function(s){return '<option value="'+esc(s.name)+'">';}).join('')+'</datalist>'
+   +'<div class="mfr"><label>What is being ordered</label><textarea id="oaDesc" rows="2"></textarea></div>'
+   +'<div class="f2">'+f('Order value excl VAT (R)','oaAmt','type="text" inputmode="decimal"')+f('PO or quote reference','oaPo')+'</div>'
+   +'<div class="mfr"><label>Why this supplier, or anything they should know</label><textarea id="oaWhy" rows="2"></textarea></div>'
+   +'<div id="oaRoute" style="font-size:12px;color:var(--muted);line-height:1.6"></div>'
+   +'<div class="mfoot"><button class="btn" id="oaNo">Cancel</button><button class="btn btn-p" id="oaGo">Send for approval</button></div>',600);
+  var g=function(i){return document.getElementById(i);};
+  var route=function(){var v=gvn('oaAmt');
+    g('oaRoute').innerHTML=!(v>0)?'':v>OA_LIMIT
+      ?'<b>Above '+R(OA_LIMIT)+':</b> Tian approves, or Lize if he cannot, then Martin gives the final release.'
+      :'<b>Up to '+R(OA_LIMIT)+':</b> Tian approves and releases, or Lize if he cannot.';};
+  g('oaAmt').addEventListener('input',route);
+  g('oaNo').addEventListener('click',closeM);
+  g('oaGo').addEventListener('click',function(){
+    var ref=normRef(gv('oaRef')),o=ref?findOrder(ref):null,amt=Math.round(gvn('oaAmt')*100)/100;
+    if(!gv('oaSup').trim())return toast('Which supplier?','e');
+    if(!gv('oaDesc').trim())return toast('Say what is being ordered','e');
+    if(!(amt>0))return toast('Enter the order value excluding VAT','e');
+    if(ref&&!o)return toast(ref+' is not on the Order Book','e');
+    var btn=g('oaGo');btn.disabled=true;
+    var now=new Date().toISOString(),y=new Date().getFullYear();
+    var b={job_ref:ref||'',bu:gv('oaBU')||(o&&o.bu)||'',supplier:gv('oaSup').trim(),descr:gv('oaDesc').trim(),
+      po_no:gv('oaPo').trim(),amount:amt,why:gv('oaWhy').trim(),needs_final:amt>OA_LIMIT,status:'Pending',
+      raised_by:(cUser&&cUser.name)||'',raised_at:now};
+    /* the number comes off a fresh read; if somebody took it in the same
+       second the database refuses it and the next one is tried */
+    var send=function(left){
+      return loadOrdAppr().then(function(){
+        if(oaMissing)throw new Error('Run MM_Platform_v140_order_approvals.sql in Supabase first');
+        var n=0,pre='OA-'+y+'-';
+        oappr.forEach(function(a){if(String(a.req_no||'').indexOf(pre)===0)n=Math.max(n,+String(a.req_no).slice(pre.length)||0);});
+        b.req_no=pre+String(n+1).padStart(4,'0');
+        return dbPost('order_approvals',b);
+      }).catch(function(e){if(left&&/duplicate|unique/i.test(e.message||''))return send(left-1);throw e;});};
+    send(3).then(function(){
+      logAudit('order sent for approval','order approval',b.req_no,b.supplier+' '+R(b.amount)+(ref?' '+ref:''));
+      return loadOrdAppr();})
+    .then(function(){closeM();go('buyer');toast(b.req_no+' sent to Tian for approval','s');})
+    .catch(function(e){btn.disabled=false;toast(e.message,'e');});
+  });
+}
+
+/* ── deciding ────────────────────────────────────────────────────────── */
+function oaOpen(id){
+  var a=null;oappr.forEach(function(x){if(String(x.id)===String(id))a=x;});
+  if(!a)return toast('That request is no longer there','e');
+  var may=oaMay(a),fin=a.status==='Final',big=a.needs_final===true;
+  var act=fin||!big?'Approve and release':'Approve and send to Martin';
+  openM('<div class="mtitle">'+esc(a.req_no)+' \u00b7 '+R(num(a.amount))+' excl VAT</div>'
+   +'<div style="font-size:13px;line-height:1.75;color:#4a5568;margin-bottom:12px">'
+   +'<b>'+esc(a.supplier||'')+'</b>'+(a.po_no?' \u00b7 '+esc(a.po_no):'')+'<br>'+esc(a.descr||'')
+   +'<br>'+(a.job_ref?esc(a.job_ref):'Not against a job')+(a.bu?' \u00b7 '+esc(a.bu):'')
+   +(a.why?'<br><b>Note:</b> '+esc(a.why):'')
+   +'<br><span style="font-size:12px;color:var(--muted)">Raised by '+esc(a.raised_by||'')+' '+fd(String(a.raised_at||'').slice(0,10))+'</span></div>'
+   +'<div style="margin-bottom:12px">'+oaBadge(a)+oaSteps(a).map(function(x){return '<div style="font-size:12px;color:var(--muted);margin-top:4px">'+esc(x)+'</div>';}).join('')
+   +(a.first_note?'<div style="font-size:12px;margin-top:4px"><b>First approver:</b> '+esc(a.first_note)+'</div>':'')+'</div>'
+   +(may?'<div class="mfr"><label>Note (needed if you decline)</label><textarea id="oaNote" rows="2"></textarea></div>':'')
+   +'<div class="mfoot"><button class="btn" id="oaX">'+(may?'Cancel':'Close')+'</button>'
+   +(may?'<button class="btn btn-del" id="oaDec">Decline</button><button class="btn btn-p" id="oaOk">'+act+'</button>':'')+'</div>',600);
+  document.getElementById('oaX').addEventListener('click',closeM);
+  if(!may)return;
+  var decide=function(ok){
+    if(!oaMay(a))return toast('This one is not yours to decide','e');
+    var note=gv('oaNote').trim(),me=(cUser&&cUser.name)||'',now=new Date().toISOString(),b;
+    if(!ok&&!note)return toast('Say why it is declined','e');
+    if(!ok)b={status:'Declined',declined_by:me,declined_at:now,decline_note:note};
+    else if(fin)b={status:'Released',final_by:me,final_at:now,final_note:note};
+    else b={status:big?'Final':'Released',first_by:me,first_at:now,first_note:note};
+    ['oaOk','oaDec'].forEach(function(i){document.getElementById(i).disabled=true;});
+    /* only if it still stands where this person saw it */
+    dbPatch('order_approvals','id=eq.'+encodeURIComponent(a.id)+'&status=eq.'+a.status,b).then(function(r){
+      if(!r||!r.length)throw new Error(a.req_no+' was decided by somebody else in the meantime');
+      logAudit(!ok?'order declined':b.status==='Released'?'order released':'order approved, sent to Martin',
+        'order approval',a.req_no,a.supplier+' '+R(num(a.amount))+(note?' \u00b7 '+note:''));
+      toast(a.req_no+(!ok?' declined':b.status==='Released'?' released':' approved. Martin gives the final release'),ok?'s':'i');
+    }).catch(function(e){toast(e.message,'e');})
+    .then(loadOrdAppr).then(function(){closeM();go('buyer');});
+  };
+  document.getElementById('oaOk').addEventListener('click',function(){decide(true);});
+  document.getElementById('oaDec').addEventListener('click',function(){decide(false);});
+}
+document.addEventListener('click',function(e){
+  if(!e.target.closest)return;
+  if(e.target.closest('#oaNew'))return oaRaise();
+  var b=e.target.closest('.oaOpen');if(b)oaOpen(b.getAttribute('data-id'));});
+
+/* ══════════════════════════════════════════════════════════════════════
    v120 — APPROVALS WAITING ON ME
    One button beside the user's name. It gathers what is waiting out of the
    modules that already own each approval and takes the person to the place
@@ -23541,6 +23812,7 @@ function sageCommit(){
 var apv={items:[],bad:[],at:0,seq:0}, apvLater=null;
 var APV_GROUPS=[
   ['quote','Quotes','Estimator \u203a Approvals'],
+  ['order','Procurement orders','Buyer Sheet \u203a Order approvals'],
   ['budget','Over-expenditure','Budget \u203a Over-expenditure approvals'],
   ['nest','Laser nests','Laser Optimizer \u203a Nests'],
   ['adhoc','Ad hoc laser cuts','Laser Optimizer \u203a Nests'],
@@ -23551,7 +23823,7 @@ function apvEst(){
   return canEst()&&['martin','tian','draughting','eben'].indexOf(apvUser())>=0;}
 function apvMay(){
   if(!cUser)return {};
-  return {quote:apvEst(),
+  return {quote:apvEst(),order:oaMayAny(),
     budget:canBudgetView()&&canBudgetApprove(),
     nest:canLaser()&&canApproveNest(),
     adhoc:canLaser()&&canLaserRelease(),
@@ -23594,6 +23866,16 @@ function apvQuotes(){
     });
     return out;
   });
+}
+function apvOrders(){
+  return dbGetAll('order_approvals','status=in.(Pending,Final)').then(function(L){
+    return L.filter(oaMay).map(function(a){
+      var fin=a.status==='Final',own=fin||oaIsFirst();
+      return {g:'order',id:String(a.id),own:own,ref:a.req_no,
+        what:[a.supplier,a.job_ref,a.bu].filter(Boolean).join(' \u00b7 '),
+        amt:R(num(a.amount))+' excl VAT',at:fin?a.first_at:a.raised_at,
+        note:(fin?'Final release. Approved by '+(a.first_by||''):a.needs_final?'First approval, then Martin releases':'Approve and release')
+          +(own?'':' \u00b7 waiting on Tian')};});});
 }
 function apvBudget(){
   return dbGetAll('budget_approvals','status=eq.Pending').then(function(L){
@@ -23638,6 +23920,7 @@ function apvRefresh(){
   var add=function(name,f){jobs.push(Promise.resolve().then(f).catch(function(e){
     console.warn('approvals, '+name+':',e&&e.message);bad.push(name);return[];}));};
   if(may.quote)add('quotes',apvQuotes);
+  if(may.order)add('procurement orders',apvOrders);
   if(may.budget)add('over-expenditure',apvBudget);
   if(may.nest||may.adhoc)add('laser',function(){return apvLaser(may);});
   if(may.qc)add('quality',apvQC);
@@ -23651,7 +23934,7 @@ function apvRefresh(){
   });
 }
 /* a save to any table an approval lives in is worth another look */
-var APV_TABLES=['budget_approvals','laser_nests','est_quotes','qc_gates','qc_itp','qc_ncr'];
+var APV_TABLES=['order_approvals','budget_approvals','laser_nests','est_quotes','qc_gates','qc_itp','qc_ncr'];
 function apvTouch(t){
   if(APV_TABLES.indexOf(t)<0||!cUser)return;
   clearTimeout(apvLater);apvLater=setTimeout(apvRefresh,1500);
@@ -23739,6 +24022,14 @@ function apvFind(sel,attr,val){
 function apvGo(g,id){
   closeM();
   var fail=function(e){toast(e.message||String(e),'e');};
+  if(g==='order')
+    return loadOrdAppr().then(function(){
+      apvTab('buyer');
+      setTimeout(function(){
+        if(!id)return apvMark(document.getElementById('oaNew'));
+        var a=null;oappr.forEach(function(x){if(String(x.id)===id)a=x;});
+        if(!oaMay(a))return apvGone();
+        apvMark(apvFind('.oaOpen','data-id',id));oaOpen(id);},60);}).catch(fail);
   if(g==='budget')
     return loadBudget().then(function(){
       apvTab('budget');
