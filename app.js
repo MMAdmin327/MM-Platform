@@ -2,7 +2,7 @@ var SB='https://egcmleyqbtjdwuspgbsi.supabase.co';
 var KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVnY21sZXlxYnRqZHd1c3BnYnNpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkwOTQ3MDgsImV4cCI6MjA5NDY3MDcwOH0.Bc43J1OzmTKaVNCdKT1bXvIfak1jcxmCqVuyJKZINfw';
 var RHDRS={'apikey':KEY,'Authorization':'Bearer '+KEY};
 var WHDRS={'apikey':KEY,'Authorization':'Bearer '+KEY,'Content-Type':'application/json','Prefer':'return=representation'};
-var BUS=['Fabrication','Construction','Projects','Pumps','TMM','Motors','Wear Protection','Mining Supplies','Laser Cutting','Consumables','PPE','Stock','Draughting'];
+var BUS=['Fabrication','Construction','Projects','Pumps','TMM','Motors','Wear Protection','Mining Supplies','Laser Cutting','Consumables','PPE','Stock','Draughting','Corporate'];
 function buScoped(){return !!(cUser&&(cUser.role==='HOD'||cUser.role==='End User'));}
 
 /* ── The Dashboard ───────────────────────────────────────────────────────
@@ -400,6 +400,8 @@ function openM(html,wide){
 }
 function closeM(){var e=document.getElementById('mov');if(e)e.remove();}
 function cfm(title,msg,cb,okLabel){
+  /* one question at a time: a second box on top would have dead buttons */
+  var was=document.getElementById('cov');if(was)was.remove();
   var el=document.createElement('div');el.className='cov';el.id='cov';
   var lbl=okLabel||'Delete';
   var cls=okLabel?'btn-p':'btn-del';
@@ -6367,7 +6369,7 @@ function rDash(){
      +'<span style="font-size:11px;font-weight:700;color:var(--navy)">Total</span>'
      +'<span class="dnum" style="font-size:13px;font-weight:700;color:var(--navy)">'+R(bookV)+'</span></div>'
      +(function(){
-        var idle=BUS.filter(function(b){return !L.some(function(o){return o.bu===b;});});
+        var idle=BUS.filter(function(b){return b!=='Corporate'&&!L.some(function(o){return o.bu===b;});});
         return idle.length?'<div style="font-size:11px;color:#6B7682;margin-top:6px;line-height:1.5">'
           +esc(idle.join(', '))+' carr'+(idle.length===1?'ies':'y')+' nothing live.</div>':'';})()
      :'<div class="empty">No live jobs in this scope</div>')
@@ -8491,6 +8493,293 @@ function lrPayroll(buf){
       if(doc.destroy)doc.destroy();
       if(bad.length)throw new Error('the name on page '+bad.join(', ')+' could not be read');
       return out;});
+  });
+}
+
+function oJCFull(editId){
+  var j=editId?(function(){for(var i=0;i<jcs.length;i++){if(jcs[i].id===editId)return jcs[i];}return null;})():null;
+  var availOrds=editId?orders:getOpenOrders();
+  var ordOpts=availOrds.map(function(o){return '<option value="'+o.ref+'"'+(j&&j.job_ref===o.ref?' selected':'')+'>'+o.ref+' — '+o.client+'</option>';}).join('');
+  if(!ordOpts)ordOpts='<option value="">No open orders available</option>';
+  var initJob=j?j.job_ref:(availOrds.length?availOrds[0].ref:'');
+  var initBU=j?j.bu:(availOrds.length?availOrds[0].bu:'');
+  var initRef=j?j.jcref:autoJCRef(initJob);
+  // Build employee dropdowns from labour rates
+  var empOpts='<option value="">Select employee...</option>'+lrates.filter(function(r){return r.active;}).map(function(r){return '<option value="'+r.emp_name+'">'+r.emp_name+' ('+r.trade+') — '+R2(+r.rate)+'/hr</option>';}).join('');
+  // Labour rows — 10 rows
+  var labRows='';
+  var labData=jrows(j&&j.labour_data);
+  for(var i=0;i<10;i++){
+    var ld=labData[i]||{emp:'',trade:'',mon:0,tue:0,wed:0,thu:0,fri:0,sat:0};
+    labRows+='<tr><td><select class="lab-emp" data-row="'+i+'" style="width:100%;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px"><option value="">—</option>'+lrates.filter(function(r){return r.active;}).map(function(r){return '<option value="'+r.emp_name+'"'+(ld.emp===r.emp_name?' selected':'')+'>'+r.emp_name+'</option>';}).join('')+'</select></td>'
+    +'<td><input type="text" inputmode="decimal" class="lab-mon" data-row="'+i+'" value="'+(ld.mon||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
+    +'<td><input type="text" inputmode="decimal" class="lab-tue" data-row="'+i+'" value="'+(ld.tue||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
+    +'<td><input type="text" inputmode="decimal" class="lab-wed" data-row="'+i+'" value="'+(ld.wed||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
+    +'<td><input type="text" inputmode="decimal" class="lab-thu" data-row="'+i+'" value="'+(ld.thu||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
+    +'<td><input type="text" inputmode="decimal" class="lab-fri" data-row="'+i+'" value="'+(ld.fri||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
+    +'<td><input type="text" inputmode="decimal" class="lab-sat" data-row="'+i+'" value="'+(ld.sat||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
+    +'<td class="mono" id="labTot'+i+'" style="font-size:11px;text-align:center;font-weight:600">0</td></tr>';
+  }
+  // Standing time rows — 5 rows
+  var stRows='';
+  var stData=jrows(j&&j.standing_data);
+  for(var k=0;k<5;k++){
+    var sd=stData[k]||{emp:'',reason:'',mon:0,tue:0,wed:0,thu:0,fri:0,sat:0};
+    stRows+='<tr><td><select class="st-emp" style="width:100%;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px"><option value="">—</option>'+lrates.filter(function(r){return r.active;}).map(function(r){return '<option value="'+r.emp_name+'"'+(sd.emp===r.emp_name?' selected':'')+'>'+r.emp_name+'</option>';}).join('')+'</select></td>'
+    +'<td><input type="text" class="st-rsn" value="'+(sd.reason||'')+'" placeholder="Reason" style="width:90px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px"></td>'
+    +'<td><input type="text" inputmode="decimal" class="st-mon" value="'+(sd.mon||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
+    +'<td><input type="text" inputmode="decimal" class="st-tue" value="'+(sd.tue||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
+    +'<td><input type="text" inputmode="decimal" class="st-wed" value="'+(sd.wed||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
+    +'<td><input type="text" inputmode="decimal" class="st-thu" value="'+(sd.thu||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
+    +'<td><input type="text" inputmode="decimal" class="st-fri" value="'+(sd.fri||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
+    +'<td><input type="text" inputmode="decimal" class="st-sat" value="'+(sd.sat||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td></tr>';
+  }
+  // Material rows — 10 rows
+  var matRows='';
+  var matData=jrows(j&&j.mat_data);
+  for(var m=0;m<10;m++){
+    var md=matData[m]||{desc:'',qty:0,unit:'',cost:0};
+    matRows+='<tr><td style="width:30px;color:#a0aec0;font-size:11px;text-align:center">'+(m+1)+'</td>'
+    +'<td><input type="text" class="mat-desc" value="'+(md.desc||'')+'" style="width:100%;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px"></td>'
+    +'<td><input type="text" inputmode="decimal" class="mat-qty" value="'+(md.qty||0)+'" style="width:50px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0"></td>'
+    +'<td><input type="text" class="mat-unit" value="'+(md.unit||'')+'" placeholder="kg/m/ea" style="width:50px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center"></td>'
+    +'<td><input type="text" inputmode="decimal" class="mat-cost" value="'+(md.cost||0)+'" style="width:70px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:right" min="0"></td>'
+    +'<td class="mono" id="matTot'+m+'" style="font-size:11px;text-align:right;font-weight:600">R 0</td></tr>';
+  }
+
+  openM('<div class="mtitle">'+(editId?'Edit job card':'New job card — Daily Capture')+'</div>'
+  // Job Info
+  +'<div class="mfr"><label>Order number (MM ref)</label><select id="mJj" onchange="onJCOrderChange()"><option value="">Select order...</option>'+ordOpts+'</select></div>'
+  +'<div class="f2"><div class="mfr"><label>JC ref</label><input id="mJr" value="'+initRef+'"></div><div class="mfr"><label>Business unit</label><input id="mJb" value="'+initBU+'" readonly style="background:#f4f6f9"></div></div>'
+  +'<div class="f2"><div class="mfr"><label>Foreman</label><input id="mJfm" value="'+(j?j.foreman||'':'')+'"></div><div class="mfr"><label>Priority</label><select id="mJpri"><option'+(j&&j.priority==='High'?' selected':'')+'>High</option><option'+((!j||j.priority==='Normal')?' selected':'')+'>Normal</option><option'+(j&&j.priority==='Low'?' selected':'')+'>Low</option></select></div></div>'
+  +'<div class="mfr"><label>Description</label><input id="mJd" value="'+(j?j.description||'':'')+'"></div>'
+  // Material Cost section
+  +'<div style="margin:14px 0 6px;font-size:11px;font-weight:700;color:var(--navy);text-transform:uppercase;letter-spacing:.07em;border-bottom:2px solid var(--navy);padding-bottom:4px">3. Material Cost</div>'
+  +'<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);width:30px">#</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:left">Description</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center">Qty</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center">Unit</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:right">Unit Cost</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:right">Total</th></tr></thead><tbody id="matBody">'+matRows+'</tbody><tfoot><tr><td colspan="5" style="padding:6px 5px;font-weight:700;text-align:right;font-size:11px">TOTAL MATERIAL COST:</td><td id="matGrandTotal" style="padding:6px 5px;font-weight:700;font-family:\'DM Mono\',monospace;text-align:right;color:var(--navy)">R 0</td></tr></tfoot></table></div>'
+  +'<div class="f2" style="margin-top:8px"><div class="mfr"><label>Material budget (R)</label><input type="text" inputmode="decimal" id="mJmb" value="'+(j?j.mat_budget||0:0)+'"></div><div class="mfr"><label>Material actual (R) — auto from above</label><input type="text" inputmode="decimal" id="mJma" value="'+(j?j.mat_actual||0:0)+'" style="background:#f4f6f9" readonly></div></div>'
+  // Labour Hours section
+  +'<div style="margin:14px 0 6px;font-size:11px;font-weight:700;color:var(--navy);text-transform:uppercase;letter-spacing:.07em;border-bottom:2px solid var(--navy);padding-bottom:4px">4. Labour Hours</div>'
+  +'<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:left;min-width:120px">Employee</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Mon</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Tue</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Wed</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Thu</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Fri</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Sat</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Total</th></tr></thead><tbody id="labBody">'+labRows+'</tbody><tfoot><tr><td style="padding:6px 5px;font-weight:700;font-size:11px">TOTAL HOURS:</td><td colspan="6"></td><td id="labGrandTotal" style="padding:6px 5px;font-weight:700;font-family:\'DM Mono\',monospace;text-align:center;color:var(--navy)">0</td></tr></tfoot></table></div>'
+  +'<div class="f2" style="margin-top:8px"><div class="mfr"><label>Budget hours</label><input type="text" inputmode="decimal" id="mJbh" value="'+(j?j.budget_hrs||0:0)+'"></div><div class="mfr"><label>Actual hours — auto from above</label><input type="text" inputmode="decimal" id="mJah" value="'+(j?j.actual_hrs||0:0)+'" style="background:#f4f6f9" readonly></div></div>'
+  // Standing Time section
+  +'<div style="margin:14px 0 6px;font-size:11px;font-weight:700;color:#9b1c1c;text-transform:uppercase;letter-spacing:.07em;border-bottom:2px solid #9b1c1c;padding-bottom:4px">5. Standing Time</div>'
+  +'<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:left;min-width:120px">Employee</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:left;min-width:100px">Reason</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:center;width:42px">Mon</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:center;width:42px">Tue</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:center;width:42px">Wed</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:center;width:42px">Thu</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:center;width:42px">Fri</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:center;width:42px">Sat</th></tr></thead><tbody id="stBody">'+stRows+'</tbody></table></div>'
+  // Status and save
+  +'<div class="f2" style="margin-top:12px"><div class="mfr"><label>Status</label><select id="mJs">'+['Open','In progress','Completed'].map(function(s){return '<option'+(j&&j.status===s?' selected':'')+'>'+s+'</option>';}).join('')+'</select></div><div class="mfr"><label>Week starting (date)</label><input type="date" id="mJwk" value="'+(j?j.week_start||td():td())+'"></div></div>'
+  +'<div class="mfoot"><button class="btn" id="cancelJC">Cancel</button><button class="btn btn-p" id="saveJC">'+(editId?'Update job card':'Save job card')+'</button></div>');
+
+  // Wire up totals calculators
+  setTimeout(function(){
+    function calcLabRow(i){
+      var days=['mon','tue','wed','thu','fri','sat'];
+      var tot=0;
+      days.forEach(function(d){var el=document.querySelector('.lab-'+d+'[data-row="'+i+'"]');if(el)tot+=(num(el.value)||0);});
+      var tEl=document.getElementById('labTot'+i);if(tEl)tEl.textContent=tot;
+      calcLabTotal();
+    }
+    function calcLabTotal(){
+      var total=0;
+      for(var i=0;i<10;i++){var el=document.getElementById('labTot'+i);if(el)total+=(+el.textContent||0);}
+      var gt=document.getElementById('labGrandTotal');if(gt)gt.textContent=total;
+      var ah=document.getElementById('mJah');if(ah)ah.value=total;
+    }
+    function calcMatRow(m){
+      var qty=num((document.querySelectorAll('.mat-qty')[m]||{}).value);
+      var cost=num((document.querySelectorAll('.mat-cost')[m]||{}).value);
+      var tot=qty*cost;
+      var tEl=document.getElementById('matTot'+m);if(tEl)tEl.textContent='R '+Math.round(tot).toLocaleString('en-ZA');
+      calcMatTotal();
+    }
+    function calcMatTotal(){
+      var total=0;
+      for(var m=0;m<10;m++){var qty=num((document.querySelectorAll('.mat-qty')[m]||{}).value);var cost=num((document.querySelectorAll('.mat-cost')[m]||{}).value);total+=qty*cost;}
+      var gt=document.getElementById('matGrandTotal');if(gt)gt.textContent='R '+Math.round(total).toLocaleString('en-ZA');
+      var ma=document.getElementById('mJma');if(ma)ma.value=Math.round(total);
+    }
+    // Init totals
+    for(var i=0;i<10;i++){calcLabRow(i);}
+    for(var m=0;m<10;m++){calcMatRow(m);}
+    // Event listeners
+    document.querySelectorAll('.lab-mon,.lab-tue,.lab-wed,.lab-thu,.lab-fri,.lab-sat').forEach(function(el){
+      el.addEventListener('input',function(){calcLabRow(+this.getAttribute('data-row'));});
+    });
+    document.querySelectorAll('.mat-qty,.mat-cost').forEach(function(el,idx){
+      el.addEventListener('input',function(){calcMatRow(Math.floor(idx/2));});
+    });
+
+    document.getElementById('cancelJC').addEventListener('click',closeM);
+    document.getElementById('saveJC').addEventListener('click',function(){
+      var jobRef=gv('mJj');
+      if(!jobRef){toast('Please select an order','e');return;}
+      var ord=null;for(var i=0;i<orders.length;i++){if(sameRef(orders[i].ref,jobRef)){ord=orders[i];break;}}
+      // Collect labour data
+      var labArr=[];
+      for(var i=0;i<10;i++){
+        var emp=document.querySelectorAll('.lab-emp')[i];
+        if(emp&&emp.value){
+          labArr.push({emp:emp.value,mon:num((document.querySelectorAll('.lab-mon')[i]||{}).value),tue:num((document.querySelectorAll('.lab-tue')[i]||{}).value),wed:num((document.querySelectorAll('.lab-wed')[i]||{}).value),thu:num((document.querySelectorAll('.lab-thu')[i]||{}).value),fri:num((document.querySelectorAll('.lab-fri')[i]||{}).value),sat:num((document.querySelectorAll('.lab-sat')[i]||{}).value)});
+        }
+      }
+      // Collect standing time
+      var stArr=[];
+      var stEmps=document.querySelectorAll('.st-emp');
+      var stRsns=document.querySelectorAll('.st-rsn');
+      for(var k=0;k<5;k++){
+        if(stEmps[k]&&stEmps[k].value){
+          stArr.push({emp:stEmps[k].value,reason:stRsns[k]?stRsns[k].value:'',mon:num((document.querySelectorAll('.st-mon')[k]||{}).value),tue:num((document.querySelectorAll('.st-tue')[k]||{}).value),wed:num((document.querySelectorAll('.st-wed')[k]||{}).value),thu:num((document.querySelectorAll('.st-thu')[k]||{}).value),fri:num((document.querySelectorAll('.st-fri')[k]||{}).value),sat:num((document.querySelectorAll('.st-sat')[k]||{}).value)});
+        }
+      }
+      // Collect material data
+      var matArr=[];
+      for(var m=0;m<10;m++){
+        var desc=document.querySelectorAll('.mat-desc')[m];
+        if(desc&&desc.value){
+          matArr.push({desc:desc.value,qty:num((document.querySelectorAll('.mat-qty')[m]||{}).value),unit:document.querySelectorAll('.mat-unit')[m]?(document.querySelectorAll('.mat-unit')[m].value||''):'',cost:num((document.querySelectorAll('.mat-cost')[m]||{}).value)});
+        }
+      }
+      var totalActHrs=gvn('mJah');
+      var totalMatActual=gvn('mJma');
+      var data={jcref:gv('mJr'),job_ref:jobRef,bu:ord?ord.bu:gv('mJb'),description:gv('mJd'),foreman:gv('mJfm'),priority:gv('mJpri'),assigned:gv('mJfm'),budget_hrs:gvn('mJbh'),actual_hrs:totalActHrs,mat_budget:gvn('mJmb'),mat_actual:totalMatActual,status:gv('mJs'),week_start:fmtD(gv('mJwk')),labour_data:JSON.stringify(labArr),standing_data:JSON.stringify(stArr),mat_data:JSON.stringify(matArr)};
+      var pr=editId?dbPatch('job_cards','id=eq.'+editId,data):dbPost('job_cards',data);
+      pr.then(function(){closeM();return loadAll();}).then(function(){go('jc');toast(editId?'Job card updated':'Job card saved','s');}).catch(function(e){toast(e.message,'e');});
+    });
+  },100);
+}
+
+function oAPIKey(){
+  var cur=localStorage.getItem('mm_anthropic_key')||'';
+  openM('<div class="mtitle">🔑 Anthropic API Key</div>'
+  +'<p style="font-size:12px;color:#718096;margin-bottom:14px">Enter your Anthropic API key. It is stored only in this browser and never sent anywhere except Anthropic.</p>'
+  +'<div class="mfr"><label>API Key (starts with sk-ant-...)</label><input id="apiKeyInput" type="password" value="'+cur+'" placeholder="sk-ant-api03-..." style="font-family:monospace;font-size:11px"></div>'
+  +(cur?'<p style="font-size:11px;color:#276749;margin-bottom:8px">✓ Key is set</p>':'<p style="font-size:11px;color:#c53030;margin-bottom:8px">⚠ No key set — PDF upload will not work</p>')
+  +'<div class="mfoot"><button class="btn" id="cancelAPIKey">Cancel</button><button class="btn btn-p" id="saveAPIKey">Save key</button></div>');
+  document.getElementById('cancelAPIKey').addEventListener('click',closeM);
+  document.getElementById('saveAPIKey').addEventListener('click',function(){
+    var k=document.getElementById('apiKeyInput').value.trim();
+    if(!k){toast('Please enter a key','e');return;}
+    localStorage.setItem('mm_anthropic_key',k);
+    closeM();
+    toast('API key saved — PDF upload ready','s');
+  });
+}
+
+// BU Labour Rates
+var BU_RATES={'Fabrication':114.00,'Construction':102.66,'Pumps':207.13,'TMM':105.97,'Motors':60.44,'Wear Protection':73.54,'Mining Supplies':135.02,'Laser Cutting':68.95,
+  /* awaiting the rand/hour recovery rate for these three - labour recovers at R0 until set */
+  'Consumables':0,'PPE':0,'Stock':0,'Corporate':0};
+
+function showJobCost(id){
+  var o=null;for(var i=0;i<orders.length;i++){if(orders[i].id===id){o=orders[i];break;}}
+  if(!o)return;
+
+  // Calculate actuals
+  var matSpent=spos.filter(function(p){return sameRef(p.job_ref,o.ref);}).reduce(function(s,p){return s+(+p.amount||0);},0);
+  var linkedJCs=jcs.filter(function(j){return sameRef(j.job_ref,o.ref);});
+  var totalHrs=linkedJCs.reduce(function(s,j){return s+(+j.actual_hrs||0);},0);
+  var buRate=BU_RATES[o.bu]||0;
+  var labSpent=Math.round(totalHrs*buRate);
+  var totalSpent=matSpent+labSpent;
+  var quoteVal=+o.order_val||0;
+  var matBudget=linkedJCs.reduce(function(s,j){return s+(+j.mat_budget||0);},0);
+  var labBudget=linkedJCs.reduce(function(s,j){return s+(+j.budget_hrs||0);},0)*buRate;
+  var totalBudget=matBudget+labBudget||quoteVal;
+
+  // Percentages
+  var matPct=matBudget>0?Math.round(matSpent/matBudget*100):0;
+  var labPct=labBudget>0?Math.round(labSpent/labBudget*100):0;
+  var totPct=totalBudget>0?Math.round(totalSpent/totalBudget*100):0;
+  var margin=quoteVal-totalSpent;
+  var marginPct=quoteVal>0?Math.round(margin/quoteVal*100):0;
+
+  function tl(pct){
+    if(pct>=95)return '<span style="background:#fff5f5;color:#9b1c1c;border:1px solid #fed7d7;padding:2px 8px;border-radius:20px;font-size:10px;font-weight:700">🔴 OVER BUDGET</span>';
+    if(pct>=75)return '<span style="background:#fffbeb;color:#92400e;border:1px solid #fcd34d;padding:2px 8px;border-radius:20px;font-size:10px;font-weight:700">🟡 WATCH</span>';
+    return '<span style="background:#f0fff4;color:#276749;border:1px solid #c6f6d5;padding:2px 8px;border-radius:20px;font-size:10px;font-weight:700">🟢 ON TRACK</span>';
+  }
+  function bar(pct){
+    var c=pct>=95?'#e53e3e':pct>=75?'#d69e2e':'#38a169';
+    var w=Math.min(pct,100);
+    return '<div style="background:#f0f2f5;border-radius:4px;height:8px;width:100%;margin-top:4px"><div style="background:'+c+';width:'+w+'%;height:8px;border-radius:4px;transition:width .3s"></div></div>';
+  }
+
+  openM('<div class="mtitle">Job Cost Dashboard — '+o.ref+'</div>'
+  +'<div style="background:#f4f6f9;border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:12px;display:flex;gap:20px;flex-wrap:wrap">'
+  +'<span><strong>Client:</strong> '+o.client+'</span>'
+  +'<span><strong>BU:</strong> '+o.bu+'</span>'
+  +'<span><strong>Quote Value:</strong> '+R(quoteVal)+'</span>'
+  +'<span><strong>Labour Rate:</strong> '+R(buRate)+'/hr</span>'
+  +'</div>'
+
+  // Materials row
+  +'<div style="border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:10px">'
+  +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">'
+  +'<span style="font-weight:600;font-size:13px">Materials</span>'+tl(matPct)+'</div>'
+  +'<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;font-size:12px;margin-bottom:6px">'
+  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Budget</div><div class="mono" style="font-size:15px;font-weight:600">'+R(matBudget)+'</div></div>'
+  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Actual Spent</div><div class="mono" style="font-size:15px;font-weight:600;color:'+(matPct>=95?'#c53030':matPct>=75?'#d97706':'#276749')+'">'+R(matSpent)+'</div></div>'
+  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">% Used</div><div class="mono" style="font-size:15px;font-weight:600">'+matPct+'%</div></div>'
+  +'</div>'+bar(matPct)+'</div>'
+
+  // Labour row
+  +'<div style="border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:10px">'
+  +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">'
+  +'<span style="font-weight:600;font-size:13px">Labour <span style="font-size:11px;color:#718096;font-weight:400">('+totalHrs+' hrs × '+R(buRate)+'/hr)</span></span>'+tl(labPct)+'</div>'
+  +'<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;font-size:12px;margin-bottom:6px">'
+  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Budget</div><div class="mono" style="font-size:15px;font-weight:600">'+R(labBudget)+'</div></div>'
+  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Actual Cost</div><div class="mono" style="font-size:15px;font-weight:600;color:'+(labPct>=95?'#c53030':labPct>=75?'#d97706':'#276749')+'">'+R(labSpent)+'</div></div>'
+  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">% Used</div><div class="mono" style="font-size:15px;font-weight:600">'+labPct+'%</div></div>'
+  +'</div>'+bar(labPct)+'</div>'
+
+  // Total & Margin
+  +'<div style="border:2px solid var(--navy);border-radius:8px;padding:14px;margin-bottom:10px;background:#f8fafc">'
+  +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">'
+  +'<span style="font-weight:700;font-size:13px;color:var(--navy)">Total Job Cost</span>'+tl(totPct)+'</div>'
+  +'<div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:10px;font-size:12px">'
+  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Total Spent</div><div class="mono" style="font-size:15px;font-weight:700">'+R(totalSpent)+'</div></div>'
+  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Quote Value</div><div class="mono" style="font-size:15px;font-weight:700">'+R(quoteVal)+'</div></div>'
+  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Gross Profit</div><div class="mono" style="font-size:15px;font-weight:700;color:'+(margin>=0?'#276749':'#c53030')+'">'+R(margin)+'</div></div>'
+  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Margin</div><div class="mono" style="font-size:15px;font-weight:700;color:'+(marginPct>=15?'#276749':marginPct>=0?'#d97706':'#c53030')+'">'+marginPct+'%</div></div>'
+  +'</div></div>'
+
+  +'<div style="font-size:11px;color:#718096;margin-bottom:10px">📦 '+spos.filter(function(p){return sameRef(p.job_ref,o.ref);}).length+' supplier POs on Buyer Sheet &nbsp;|&nbsp; 🔧 '+linkedJCs.length+' job card'+(linkedJCs.length!==1?'s':'')+' linked</div>'
+  +'<div class="mfoot"><button class="btn" id="closeJobCost">Close</button>'+(o.status==='Completed'&&!o.invoiced?'<button class="btn btn-p" data-id="'+o.id+'" data-action="toFinance">&rarr; Move to Finance</button>':'')+'</div>');
+
+  document.getElementById('closeJobCost').addEventListener('click',closeM);
+}
+
+/* Hours are costed by looking the person up by name, so taking out somebody
+   who has booked time takes their cost off those jobs. Say so before it is
+   done; Inactive keeps the cost and takes them off the pick lists. */
+function lrBooked(r){
+  var out={hrs:0,cost:0,wi:0};
+  var twin=lrates.some(function(x){return x!==r&&x.emp_name===r.emp_name;});
+  if(twin)return out;
+  wis.forEach(function(w){
+    var on=false;
+    [w.labour_data,w.standing_data].forEach(function(d){
+      jrows(d).forEach(function(e){
+        if(!e||e.emp!==r.emp_name)return;
+        var h=0;WI_DAYS.forEach(function(k){h+=+e[k]||0;});
+        if(!h)return;
+        on=true;out.hrs+=h;out.cost+=wiRowCost(w,e);});});
+    if(on)out.wi++;});
+  return out;
+}
+function lrDelete(id){
+  var r=null;lrates.forEach(function(x){if(String(x.id)===String(id))r=x;});
+  if(!r)return toast('That employee is no longer on the list','e');
+  var b=lrBooked(r);
+  cfm('Delete '+esc(r.emp_name)+'?',b.hrs
+    ?'<b>'+esc(r.emp_name)+' has '+(Math.round(b.hrs*10)/10)+' hours on '+b.wi+' work instruction'+(b.wi===1?'':'s')
+      +'.</b><br><br>Deleting takes '+R(b.cost)+' of labour cost off those jobs. '
+      +(r.active?'Set the employee to Inactive instead':'Leave the employee Inactive')+' to keep the cost.'
+    :'This employee has no hours on any work instruction, so no job cost changes.',function(){
+    dbDel('labour_rates','id=eq.'+encodeURIComponent(r.id)).then(function(x){
+      if(!x.ok)throw new Error('The database did not delete '+r.emp_name);
+      logAudit('employee deleted','labour_rates',r.emp_name,b.hrs?b.hrs+' hours booked':'no hours booked');
+      return loadAll();})
+    .then(function(){go('lrates');toast(r.emp_name+' deleted','s');})
+    .catch(function(e){toast(e.message,'e');});
   });
 }
 
@@ -11803,7 +12092,7 @@ function oSetHours(){
 }
 
 // ── PLANNER ──────────────────────────────────────────────────────────────────
-var BU_COLOURS={'Fabrication':'#2E5FA3','Construction':'#C87A2E','Pumps':'#276749','TMM':'#9B2C2C','Motors':'#6B46C1','Wear Protection':'#B7791F','Mining Supplies':'#2C7A7B','Laser Cutting':'#4A5568','Consumables':'#B83280','PPE':'#5F7A1A','Stock':'#0E7490','Draughting':'#805AD5'};
+var BU_COLOURS={'Fabrication':'#2E5FA3','Construction':'#C87A2E','Pumps':'#276749','TMM':'#9B2C2C','Motors':'#6B46C1','Wear Protection':'#B7791F','Mining Supplies':'#2C7A7B','Laser Cutting':'#4A5568','Consumables':'#B83280','PPE':'#5F7A1A','Stock':'#0E7490','Draughting':'#805AD5','Corporate':'#16293B'};
 function buColour(bu){return BU_COLOURS[bu]||'#718096';}
 
 function pDate(s){if(!s)return null;var p=String(s).split('-');if(p.length!==3)return null;return new Date(+p[0],+p[1]-1,+p[2]);}
@@ -15130,8 +15419,8 @@ document.addEventListener('click',function(e){
     return;
   }
   if(action==='editInv')oInv(id);
-  if(action==='editLR')oLR(id);
-  if(action==='delLR')cfm('Delete employee','Remove this employee?',function(){dbDel('labour_rates','id=eq.'+id).then(function(){return loadAll();}).then(function(){go('lrates');toast('Deleted','s');});});
+  if(action==='editLR'){oLR(id);return;}
+  if(action==='delLR'){lrDelete(id);return;}
   if(action==='openProj'){for(var pq=0;pq<projects.length;pq++){if(projects[pq].id===id){curProj=projects[pq];break;}}go('projects');return;}
   if(action==='editProj'){oProj(id);return;}
   if(action==='delProj'){
@@ -15163,8 +15452,6 @@ document.addEventListener('click',function(e){
   if(action==='editWI')oWI(id);
   if(action==='printWI'){var pw=null;for(var i=0;i<wis.length;i++){if(wis[i].id===id){pw=wis[i];break;}}if(pw)printWI(pw);return;}
   if(action==='delWI')cfm('Delete WI','Permanently delete this work instruction?',function(){dbDel('work_instructions','id=eq.'+id).then(function(){return loadAll();}).then(function(){go('wi');toast('Deleted','s');});});
-  if(action==='editLR')oLR(id);
-  if(action==='delLR')cfm('Delete employee','Remove this employee rate?',function(){dbDel('labour_rates','id=eq.'+id).then(function(){return loadAll();}).then(function(){go('lrates');toast('Deleted','s');});});
   if(action==='delInv')cfm('Delete invoice','Permanently delete?',function(){dbDel('invoices','id=eq.'+id).then(function(){return loadAll();}).then(function(){go('fin');toast('Deleted','s');});});
   if(action==='addLead')oLead(null);
   if(action==='addOrder')oOrder(null);
