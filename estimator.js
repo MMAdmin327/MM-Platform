@@ -1,6 +1,6 @@
 /* ══════════════════════════════════════════════════════════════════════════
    estimator.js — the MMSS Group Estimator, inside the platform.
-   v80 · GENERATED from "MMSS Group Estimator — Live (12).html" by
+   v32 · GENERATED from "MMSS Group Estimator — Live (12).html" by
    build_estimator.py. Do not hand-edit: change the source estimator and
    re-run the build, or the next build will overwrite what you wrote.
 
@@ -206,7 +206,7 @@ const R=v=>{const n=Math.round((v||0)*100)/100,[i,d]=Math.abs(n).toFixed(2).spli
 const P=v=>(isFinite(v)?v:0).toFixed(1)+'%';
 const slug=s=>String(s||'').trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,120)||uid();
 const localDate=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
-const qno=e=>{const d=new Date();return ENT[e].pre+'-Q'+String(d.getFullYear()).slice(2)+String(d.getMonth()+1).padStart(2,'0')+'-'+(100+Math.floor(Math.random()*900))};
+const qno=e=>{const d=new Date();const p=ENT[e].pre+'-Q'+String(d.getFullYear()).slice(2)+String(d.getMonth()+1).padStart(2,'0')+'-';for(let i=0;i<300;i++){const n=p+(100+Math.floor(Math.random()*900));if(!QUOTES.some(q=>String(q.quoteNo||'').indexOf(n)===0))return n}return p+(1000+Math.floor(Math.random()*9000))};
 const $=s=>document.querySelector(s);
 function toast(m){const t=$('#estToast')||$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),2200)}
 
@@ -227,7 +227,7 @@ async function saveSection(sec){try{await store.set('rates',sec,{rows:RATESET[se
 
 /* ================= QUOTE STATE (working draft kept on this device) ================= */
 function blank(e='MMSS'){const bu={};BUS.forEach(b=>bu[b.id]={opex:15,margin:20});
- return {entity:e,tab:'setup',bu:'fab',setup:{quoteNo:qno(e),date:localDate(),validity:30,preparedBy:'Martin Spies',client:'',project:'',site:'',contact:'',role:'',email:'',phone:'',vatNo:'',regNo:'',address:'',clientRef:'',risk:0,esc:0,floor:12,vat:15,payTerms:'30 days from statement',delivery:'To be confirmed on order',exclusions:'Civil works, electrical work, permits and anything not listed in this quotation.',bu},
+ return {qid:uid(),entity:e,tab:'setup',bu:'fab',setup:{quoteNo:qno(e),date:localDate(),validity:30,preparedBy:'Martin Spies',client:'',project:'',site:'',contact:'',role:'',email:'',phone:'',vatNo:'',regNo:'',address:'',clientRef:'',risk:0,esc:0,floor:12,vat:15,payTerms:'30 days from statement',delivery:'To be confirmed on order',exclusions:'Civil works, electrical work, permits and anything not listed in this quotation.',bu},
   lines:[],calc:{},detail:true,ms:[{id:uid(),d:'Deposit on order',p:30},{id:uid(),d:'On delivery / completion',p:60},{id:uid(),d:'Retention release',p:10}]}}
 const DK=e=>KEY+'_draft_'+e;
 const ENTOF=no=>{no=String(no||'').toUpperCase();return /(^|[^A-Z])(BOK|BES)([^A-Z]|$)/.test(no)?'BOK':/(^|[^A-Z])TSC([^A-Z]|$)/.test(no)?'TSC':/MMSS/.test(no)?'MMSS':null};
@@ -2315,13 +2315,50 @@ async function estReload(){
     toast('Still could not read them: '+(e.message||e),'e');
   }
 }
-async function saveQuote(){await WF.beforeSave();const id=slug(S.setup.quoteNo),rec={quoteNo:S.setup.quoteNo,entity:S.entity,client:S.setup.client,project:S.setup.project,v:totals().excl,at:new Date().toISOString(),status:(S.wf&&S.wf.status)||'draft',wf:S.wf||null,state:JSON.stringify(S)};
+/* v32: a quote's own identity. The number is three random digits, so two
+   people can be handed the same one, and the second save used to replace
+   the first quote and pick up its approval. */
+function sameQuote(r){
+  if(!S.qid)return true;                  /* saved before identities existed */
+  try{return JSON.parse(r.state).qid===S.qid}catch(e){return false}
+}
+async function quoteClash(){
+  if(!S.qid)return;
+  for(let i=0;i<20;i++){
+    let r=null;
+    if(store.db){const d=await store.db.doc('quotes/'+slug(S.setup.quoteNo)).get();
+      if(d.exists)r=d.data()}
+    else r=QUOTES.find(x=>x.id===slug(S.setup.quoteNo))||null;
+    if(!r||sameQuote(r))return;
+    const was=S.setup.quoteNo;S.setup.quoteNo=qno(S.entity);
+    save();renderAll();
+    toast(was+' already belongs to another quote, so this one is now '+S.setup.quoteNo);
+  }
+  throw new Error('Could not find a free quote number. Type one in and save again.');
+}
+/* v32: a quote linked to an MM number is locked. Changing it and saving
+   makes a revision with its own number, and the linked quote stays saved
+   exactly as it was. The revision needs its own approval, then relinks. */
+function quoteRevise(){
+  if(!S.mmRef||S.mmPending)return;
+  if(S.mmLock?S.mmLock===WF.lock():!WF.changed())return;
+  const base=String(S.setup.quoteNo||'').replace(/ r\d+$/,'');
+  let n=S.mmRev||1;
+  QUOTES.forEach(q=>{const x=String(q.quoteNo||'');
+    if(x.indexOf(base+' r')===0)n=Math.max(n,parseInt(x.slice(base.length+2),10)||0)});
+  S.mmRev=n+1;S.mmPending=true;S.setup.quoteNo=base+' r'+S.mmRev;
+  if(WF.changed())S.wf=null;
+  save();renderAll();
+}
+async function saveQuote(){quoteRevise();
+ try{await quoteClash()}catch(e){toast('Not saved: '+(e.message||e));return}
+ await WF.beforeSave();const id=slug(S.setup.quoteNo),rec={quoteNo:S.setup.quoteNo,entity:S.entity,client:S.setup.client,project:S.setup.project,v:totals().excl,at:new Date().toISOString(),status:(S.wf&&S.wf.status)||'draft',wf:S.wf||null,state:JSON.stringify(S)};
  try{await store.set('quotes',id,rec);QUOTES=QUOTES.filter(x=>x.id!==id);QUOTES.push({id,...rec});toast(store.db
       ?'Quote '+S.setup.quoteNo+' saved to the company database'
       :'Quote '+S.setup.quoteNo+' saved on THIS BROWSER ONLY \u2014 '
        +'nobody else can see it',store.db?'s':'e')}catch(e){toast('Save failed: '+(e.message||e))}}
 $('#pane-saved').addEventListener('click',e=>{const t=e.target.closest('button');if(!t)return;const x=QUOTES.find(q=>q.id===(t.dataset.qopen||t.dataset.qcopy||t.dataset.qdel));if(!x)return;
- if(t.dataset.qopen||t.dataset.qcopy){try{S=JSON.parse(x.state);S.entity=effEnt(x);if(t.dataset.qcopy){S.setup.quoteNo=qno(S.entity);S.setup.date=localDate()}S.tab='setup';save();renderAll();toast(t.dataset.qcopy?'Copied as '+S.setup.quoteNo:'Opened '+x.quoteNo)}catch(err){toast('Could not open this quote')}}
+ if(t.dataset.qopen||t.dataset.qcopy){try{S=JSON.parse(x.state);S.entity=effEnt(x);if(t.dataset.qcopy){S.qid=uid();S.wf=null;['mmRef','mmLinkedBy','mmLinkedAt','mmQuoteBase','mmLock','mmRev','mmPending','mmHist'].forEach(k=>{delete S[k]});S.setup.quoteNo=qno(S.entity);S.setup.date=localDate()}S.tab='setup';save();renderAll();toast(t.dataset.qcopy?'Copied as '+S.setup.quoteNo:'Opened '+x.quoteNo)}catch(err){toast('Could not open this quote')}}
  if(t.dataset.qdel)confirmBox('Delete quote '+x.quoteNo+' for everyone?',async()=>{await store.del('quotes',x.id);QUOTES=QUOTES.filter(q=>q.id!==x.id);renderSaved()})});
 
 /* ================= APPROVALS · COMPANY LETTERHEAD · QUOTE PACK ================= */
@@ -2392,6 +2429,18 @@ const sig=()=>hsh(JSON.stringify([S.entity,num(S.setup.risk),num(S.setup.esc),S.
 const stat=wf=>wf&&wf.status||'draft';
 const SL={draft:['Draft','b-ph'],submitted:['Awaiting approval','b-new'],approved:['Approved — ready to release','b-ok'],rejected:['Rejected','b-bad'],sent:['Sent to client','b-ok']};
 function badge(x){const [t,c]=SL[stat(x.wf)]||SL.draft;return `<span class="badge ${c}">${t}</span>`}
+/* v32: what the client is charged, line by line. The signature covers
+   quantity and cost but not a flat selling price typed on the BOQ, so an
+   approved quote could be repriced and still go out as approved. This is
+   kept beside the signature, not inside it, so approvals already given
+   stay valid as long as their total has not moved. */
+const psig=()=>hsh(JSON.stringify([+totals().excl.toFixed(2),
+  S.lines.map(l=>+lc(l).sell.toFixed(2))]));
+const priceMoved=()=>{const w=S.wf;if(!w)return false;
+  if(w.psig)return w.psig!==psig();
+  const t=wfTotals();return !!(t&&t.moved)};
+/* everything a linked quote is locked on */
+const lock=()=>sig()+'|'+psig();
 /* The same values the signature is taken over, kept in a form a person can
    read. Costs are rounded exactly as the signature rounds them, so the two
    can never disagree about whether something moved. */
@@ -2402,7 +2451,8 @@ function wfSnap(){
     if(v)o.bu[b.id]=JSON.parse(JSON.stringify(v));});
   S.lines.forEach(function(l){
     o.lines.push({bu:l.bu,desc:String(l.desc||''),qty:num(l.qty),
-                  cost:+num(l.cost).toFixed(2)});});
+                  cost:+num(l.cost).toFixed(2),sell:+lc(l).sell.toFixed(2),
+                  flat:(lc(l).flat||l.asq)?1:0});});
   return o;
 }
 var ENTNAME={MMSS:'Mine Minerals',BOK:'Bokamoso',TSC:'TSC'};
@@ -2435,6 +2485,8 @@ function wfDiff(){
       out.push(l.desc+' — quantity '+l.qty+' → '+n.qty);
     if(l.cost!==n.cost)
       out.push(l.desc+' — unit cost '+R(l.cost)+' → '+R(n.cost));
+    if(l.sell!==undefined&&(l.flat||n.flat)&&l.sell!==n.sell)
+      out.push(l.desc+' — selling price '+R(l.sell)+' → '+R(n.sell));
   });
 
   /* opex and margin per unit */
@@ -2456,13 +2508,13 @@ function wfTotals(){
   var then=num(w.total),now=totals().excl;
   return {then:then,now:now,moved:Math.abs(then-now)>=0.005};
 }
-const changed=()=>!!(S.wf&&S.wf.sig&&S.wf.sig!==sig()&&S.wf.status!=='draft');
+const changed=()=>!!(S.wf&&S.wf.sig&&S.wf.status!=='draft'&&priceMoved())||!!(S.wf&&S.wf.sig&&S.wf.sig!==sig()&&S.wf.status!=='draft');
 function canRelease(){if(!configured())return true;return !!(S.wf&&['approved','sent'].includes(S.wf.status)&&!changed())}
 /* Martin, Tian and Eben read the draft and pull the PDF before it is
    approved. Everyone else waits for the approvals. */
 function canView(){return canRelease()||isAppr()}
 const recFor=no=>QUOTES.find(x=>x.id===slug(no));
-function pull(){const r=recFor(S.setup.quoteNo);if(r&&r.wf&&(!S.wf||(r.wf.upd||0)>(S.wf.upd||0))){S.wf=r.wf;save()}}
+function pull(){const r=recFor(S.setup.quoteNo);if(r&&sameQuote(r)&&r.wf&&(!S.wf||(r.wf.upd||0)>(S.wf.upd||0))){S.wf=r.wf;save()}}
 async function beforeSave(){if(!store.db)return;try{const d=await store.db.doc('quotes/'+slug(S.setup.quoteNo)).get();if(d.exists){const r=d.data();if(r.wf&&(!S.wf||(r.wf.upd||0)>(S.wf.upd||0)))S.wf=r.wf}}catch(e){}}
 async function refresh(){
   try{QUOTES=await store.list('quotes');estStoreWarn('');}
@@ -2521,7 +2573,7 @@ function mailBox(title,msg,to,subj,body){const T=to.filter(Boolean).join(';'),q=
 async function submit(){if(!S.lines.length){toast('Build the estimate first');return}if(!S.setup.client){toast('Add the client on Project Setup first');return}
  const t=totals(),by={};S.lines.forEach(l=>{const v=lc(l).sell;if(v<=0)return;const k=CFG.map[l.bu]||'eben';(by[k]=by[k]||{bus:new Set(),v:0});by[k].bus.add(l.bu);by[k].v+=v});
  const steps={};for(const k in by)steps[k]={bus:[...by[k].bus],v:by[k].v,ok:null,by:'',at:'',note:''};const now=new Date().toISOString();
- S.wf={status:'submitted',by:me||'',at:now,upd:Date.now(),steps,final:{need:t.excl>=num(CFG.limit),ok:null,by:'',at:'',note:''},sig:sig(),snap:wfSnap(),total:t.excl,hist:[[now,me||'','Submitted for approval']].concat((S.wf&&S.wf.hist)||[])};
+ S.wf={status:'submitted',by:me||'',at:now,upd:Date.now(),steps,final:{need:t.excl>=num(CFG.limit),ok:null,by:'',at:'',note:''},sig:sig(),psig:psig(),snap:wfSnap(),total:t.excl,hist:[[now,me||'','Submitted for approval']].concat((S.wf&&S.wf.hist)||[])};
  save();await saveQuote();renderAll();
  const ks=Object.keys(steps),fin=S.wf.final.need;
  const body=`Hi ${ks.map(k=>APPR[k]).join(' and ')},\n\nPlease review and approve quote ${S.setup.quoteNo} (${ENT[S.entity].alt}).\n\nClient: ${S.setup.client}\nProject: ${S.setup.project||'—'}\nTotal: ${R(t.excl)} excl VAT\n\n`+ks.map(k=>`${APPR[k]}: ${steps[k].bus.map(b=>BU[b].name).join(', ')} — ${R(steps[k].v)}`).join('\n')+(fin?`\n\nOver ${R(CFG.limit)}: Martin gives final approval after you.`:'')+`\n\nOpen the Group Estimator › Approvals tab:\n${appUrl('approvals')}\n\nThank you`;
@@ -2840,7 +2892,7 @@ async function send(){if(!canRelease()){toast('This quote needs approval first')
   if(S.wf){S.wf.status='sent';S.wf.upd=Date.now();S.wf.hist=[[new Date().toISOString(),me||'','Released to client']].concat(S.wf.hist||[])}save();await saveQuote();renderAll();
   const s=S.setup,t=totals(),co={...DEFCO[S.entity],...(CO[S.entity]||{})};
   mailBox('Send to client',`The quote pack (${fname()}) has downloaded — cover letter, quotation${(S.docs||[]).length?' and '+S.docs.length+' supporting document'+(S.docs.length>1?'s':''):''} in one PDF. Open the email, drag the PDF onto it and press Send.${skipped.length?' Not added: '+skipped.join(', ')+'.':''}`,[s.email],`Quotation ${s.quoteNo}${s.project?' — '+s.project:''}`,`Dear ${s.contact?s.contact.split(/\s+/)[0]:'Sir / Madam'},\n\nPlease find attached our quotation ${s.quoteNo}${s.project?' for '+s.project:''}, with our cover letter${(S.docs||[]).length?' and supporting documents':''}.\n\nTotal: ${R(t.excl)} excl VAT (${R(t.incl)} incl VAT), valid for ${num(s.validity)} days.\n\nPlease let us know if you have any questions.\n\nKind regards\n${s.preparedBy}\n${co.legal}${co.phone?'\nTel '+co.phone:''}`)}catch(err){toast('Could not build the pack: '+(err.message||err))}}
-return {init,render,chip,badge,quotePanel,download,beforeSave,refresh,pull,sig,CFG:()=>CFG,APPR,wfSnap,wfDiff,wfTotals,wfAct,finalOpen,canCover,coverable,needsMe,decide,role,canRelease,canView,isAppr,cfgFix,buildPdf,appUrl,coverFill,coverMigrate,coverDefault,coverStale,detOn,sumOn};  /* the last seven for Link to MM, stamp checks and the what-changed list */
+return {init,render,chip,badge,quotePanel,download,beforeSave,refresh,pull,sig,CFG:()=>CFG,APPR,wfSnap,wfDiff,wfTotals,wfAct,finalOpen,canCover,coverable,needsMe,decide,role,canRelease,canView,isAppr,cfgFix,buildPdf,appUrl,coverFill,coverMigrate,coverDefault,coverStale,detOn,sumOn,changed,lock};  /* the last seven for Link to MM, stamp checks and the what-changed list */
 })();
 
 /* ================= WIRING ================= */
@@ -2950,7 +3002,7 @@ window.EST_API={
      the database but missing from the list can be told apart from one
      that was never saved */
   quotes:()=>QUOTES, clients:()=>CLIENTS, storeDb:()=>!!store.db,
-  reload:()=>refresh(),
+  reload:()=>WF.refresh(),
   setKind:(l,x)=>TND.setKind(l,x), rfqCost:(l)=>TND.rfqCost(l),
   wearCost:(l)=>TND.wearCost(l),
   CALCrun:(k)=>CALC[k].run(S.calc[k]||CALC[k].init()),
@@ -3056,13 +3108,14 @@ function linkState(){
     return {ok:false,why:'Over '+A().R(CFG.limit)+' — waiting on Martin'};
   /* their own signature: if the quote moved after it was approved, the
      approval is no longer about this quote */
-  if(wf.sig&&A().sig()!==wf.sig){
+  if(A().WF().changed()){
     var _d=[];
     try{_d=A().wfDiff()||[]}catch(e){}
     return {ok:false,why:'Changed since it was approved — resubmit it'
             +(_d.length?': '+_d[0]+(_d.length>1?' (and '+(_d.length-1)+' more)':''):'')};
   }
-  if(S.mmRef)                     return {ok:false,why:'Linked to '+S.mmRef,linked:true};
+  if(S.mmRef&&!S.mmPending)       return {ok:false,why:'Linked to '+S.mmRef,linked:true};
+  if(S.mmRef)return {ok:true,why:'',total:t.excl,relink:true};
   return {ok:true,why:'',total:t.excl};
 }
 
@@ -3097,17 +3150,40 @@ function addLinkButton(){
   setInterval(refreshLink,900);
 }
 
+/* where an MM number lives now: the Order Book first, then New Business */
+function mmHome(mm){
+  var hit=function(L,off){return (L||[]).filter(function(x){
+    return x.ref===mm&&off.indexOf(x.status)<0;})[0]||null;};
+  var o=hit(window.orders,['Cancelled']);
+  if(o)return {src:'order',row:o};
+  var l=hit(window.leads,['Moved','Lost']);
+  return l?{src:'lead',row:l}:null;
+}
+/* A quote linked before v32 carries no lock. It is given one the first time
+   it is opened. If the job holds a different figure, the quote was changed
+   and approved again after it was linked, so it is offered for relinking. */
+function linkBaseline(){
+  var S=A().S();
+  if(!S.mmRef||S.mmLock||S.mmPending||!S.wf)return;
+  if(S.wf.status!=='approved'&&S.wf.status!=='sent')return;
+  if(A().WF().changed())return;
+  var h=mmHome(S.mmRef);if(!h)return;
+  if(Math.abs((+h.row.est_value||0)-A().totals().excl)<0.02)S.mmLock=A().WF().lock();
+  else {S.mmPending=true;S.mmRev=(S.mmRev||1)+1;}
+  A().save();
+}
+
 function refreshLink(){
   var b=document.getElementById('estLinkBtn');
   if(!b||!A())return;
   var s;
-  try{s=linkState();}catch(e){return;}
+  try{linkBaseline();s=linkState();}catch(e){return;}
   if(s.linked){
     b.textContent='✓ '+s.why;
     b.className='btn btn-sm';b.disabled=false;b.title='Linked';
     b.style.cssText='background:#1E7A4D;border-color:#1E7A4D;color:#fff;font-weight:700';
   }else if(s.ok){
-    b.textContent='☍ Link to MM';
+    b.textContent=s.relink?'☍ Relink r'+A().S().mmRev+' to '+A().S().mmRef:'☍ Link to MM';
     b.className='btn btn-p btn-sm';b.disabled=false;b.style.cssText='';
     b.title='Put this quote’s figures onto an MM number';
   }else{
@@ -3122,6 +3198,15 @@ function openPicker(){
   var s=linkState();
   if(!s.ok){if(window.toast)window.toast(s.why);return;}
   var S=A().S(),c=carry(),R=A().R;
+  if(s.relink){
+    var h=mmHome(S.mmRef);
+    if(!h){if(window.toast)window.toast(S.mmRef+' is not open in the Order Book or New Business','e');return;}
+    window.cfm('Relink '+S.mmRef,
+      '<b>'+R(c.value)+'</b> replaces '+R(+h.row.est_value||0)+' as the quoted value on '
+      +S.mmRef+'. The earlier figure stays in the audit log and on the earlier saved quote.',
+      function(){doLink(S.mmRef,h.src);},'Relink');
+    return;
+  }
   var cl=String(S.setup.client||'').toLowerCase();
   /* An MM number can be quoted before it is ever an order, so the picker
      offers both registers. A lead that has already been moved to the Order
@@ -3225,8 +3310,13 @@ function doLink(mm,src){
     row=(window.orders||[]).filter(function(x){return x.ref===mm;})[0];
   }
   if(!window.dbPatch){if(window.toast)window.toast('Not connected');return;}
-  window.dbPatch(table,'ref=eq.'+encodeURIComponent(mm),patch).then(function(){
-    S.mmRef=mm;
+  var was=row?{no:row.est_quote_no||'',value:+row.est_value||0}:null,re=!!S.mmPending;
+  window.dbPatch(table,'ref=eq.'+encodeURIComponent(mm),patch).then(function(r){
+    if(!r||!r.length)throw new Error(mm+' was not found in the database');
+    S.mmRef=mm;S.mmPending=false;S.mmLock=A().WF().lock();
+    if(re&&was)S.mmHist=(S.mmHist||[]).concat([{no:was.no,value:was.value,at:new Date().toISOString()}]);
+    if(window.logAudit)window.logAudit(re?'relinked quote':'linked quote',src,mm,
+      (re&&was?was.no+' R'+was.value.toFixed(2)+' → ':'')+S.setup.quoteNo+' R'+patch.est_value.toFixed(2));
     S.mmLinkedBy=(window.cUser&&window.cUser.name)||'';
     S.mmLinkedAt=new Date().toISOString();
     A().save();

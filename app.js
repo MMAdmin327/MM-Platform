@@ -682,8 +682,10 @@ function activeFY(){
   if(platFY)return platFY;
   var now=new Date().getFullYear(),L=fyList();
   if(!fyArchived(now))return (platFY=now);
-  /* this year is closed, so fall to the newest year that is not */
-  for(var i=0;i<L.length;i++)if(!fyArchived(L[i]))return (platFY=L[i]);
+  /* this year is closed, so move to the next year that is not. The list runs
+     newest first, so it is walked from the far end: with a 2028 budget
+     already loaded, the newest open year is 2028, not the one being worked. */
+  for(var i=L.length-1;i>=0;i--)if(L[i]>now&&!fyArchived(L[i]))return (platFY=L[i]);
   return (platFY=now);
 }
 function setFY(y){
@@ -694,10 +696,50 @@ function setFY(y){
    stamping and hiding it would lose it. It shows in the current year until
    the backfill gives it one. */
 function inFY(o){
-  var y=activeFY();
+  var y=activeFY(),now=new Date().getFullYear();
   if(!o)return false;
-  if(!+o.fy)return y===new Date().getFullYear();
-  return +o.fy===y;
+  if(!+o.fy)return y===now;
+  if(+o.fy===y)return true;
+  /* v115: between 1 January and the day the old year is archived, the work
+     still open in it shows in the new year too. Otherwise the registers go
+     empty on New Year's Day and stay that way until somebody closes the
+     year. Nothing is written here: archiving is still what moves it. */
+  return y===now&&+o.fy===y-1&&+o.fy>=FY_ROLL&&!fyArchived(y-1)&&fyLive(o);
+}
+/* ── v115: which year a job or a lead belongs to ─────────────────────────
+   One set of rules, used by the registers, the save forms and year end. */
+var FY_ROLL=2026;          /* the first year closed with these rules */
+/* A lead and an order share a table shape but not a set of statuses, so the
+   register it sits in decides which rule applies. */
+function fyLive(o){
+  if(!o||!o.ref)return false;
+  if(leads.indexOf(o)>=0)return o.status!=='Lost'&&o.status!=='Moved';
+  if(o.status==='Cancelled')return false;
+  return !(o.status==='Completed'&&isClosed(o.ref));
+}
+/* The year a NEW record goes into. A job received on 30 December but
+   captured after 2026 is closed belongs to 2027: a closed year takes no
+   new work. */
+function fyNew(d){
+  var y=fyOf(d)||new Date().getFullYear();
+  while(fyArchived(y))y++;
+  return y;
+}
+/* The year a record counts in. One that was never stamped counts in the
+   year it was received, or the first open year after that. */
+function fyRecYear(o){
+  if(+o.fy)return +o.fy;
+  return Math.max(FY_ROLL,fyNew(o.received||o.created_at));
+}
+/* The year an EDITED record keeps. It used to be worked out again from the
+   received date on every save, which sent a job carried into 2027 straight
+   back to 2026. It now only moves when the received date itself is
+   corrected, and never once the job has been carried over. */
+function fyKeep(o,rec){
+  if(!+o.fy)return fyNew(rec||o.created_at);
+  if(+o.carried_from||String(o.received||'').slice(0,10)===String(rec||'').slice(0,10))
+    return +o.fy;
+  return fyNew(rec);
 }
 function canUnlockYear(){
   var u=(cUser&&(cUser.login||cUser.user||cUser.name)||'').toLowerCase();
@@ -1922,15 +1964,16 @@ function nextDocNo(fy){
    nobody looks at again. Its figures stay where they were spent. */
 function carryCandidates(fy){
   return orders.filter(function(o){
-    if(!o.ref)return false;
-    if(+o.fy!==+fy)return false;
-    if(o.status==='Cancelled')return false;
-    if(o.status==='Completed'&&isClosed(o.ref))return false;
-    return true;
+    return fyRecYear(o)===+fy&&fyLive(o);
   });
 }
+/* v115: the leads and quotes still being worked, which used to be left
+   behind in the closed year. Lost ones stay; Moved ones are orders now. */
+function carryLeads(fy){
+  return leads.filter(function(l){return fyRecYear(l)===+fy&&fyLive(l);});
+}
 function yearSummary(fy){
-  var O=orders.filter(function(o){return +o.fy===+fy&&o.status!=='Cancelled';});
+  var O=orders.filter(function(o){return fyRecYear(o)===+fy&&o.status!=='Cancelled';});
   var closed=O.filter(function(o){return isClosed(o.ref);});
   var carry=carryCandidates(fy);
   var val=0,mat=0,lab=0;
@@ -1938,6 +1981,7 @@ function yearSummary(fy){
     var F=jobFile(o.ref);
     val+=F.value;mat+=F.mat.total;lab+=F.lab?F.lab.cost:0;});
   return {fy:fy,jobs:O.length,closed:closed.length,carry:carry.length,
+          leads:carryLeads(fy).length,
           value:val,material:mat,labour:lab,
           budgetRev:budgetBUs().reduce(function(a,b){return a+budYear(b,fy,'revenue');},0),
           budgetMat:budgetBUs().reduce(function(a,b){return a+budYear(b,fy,'material');},0),
@@ -2384,7 +2428,7 @@ function rBudgetYearEnd(FY){
        S.material>S.budgetMat&&S.budgetMat>0?'#C0392B':'var(--navy)')
    +jfTile('Labour',R(S.labour),'against '+R(S.budgetLab)+' budgeted',
        S.labour>S.budgetLab&&S.budgetLab>0?'#C0392B':'var(--navy)')
-   +jfTile('Would carry over',String(S.carry),'open or in progress')
+   +jfTile('Would carry over',String(S.carry),'jobs still open, and '+S.leads+' lead'+(S.leads===1?'':'s')+' or quotes')
    +'</div>';
   if(arch){
     h+='<div style="background:#f2f8f4;border-left:3px solid #2F7A4F;border-radius:0 7px 7px 0;padding:11px 14px;font-size:12px;color:#22543d;line-height:1.7">'
@@ -2397,7 +2441,7 @@ function rBudgetYearEnd(FY){
     h+='<div style="background:#fffbeb;border-left:3px solid #C8891A;border-radius:0 7px 7px 0;padding:11px 14px;font-size:12px;color:#7a5b1e;line-height:1.7">'
      +'Archiving '+FY+' freezes its budget and moves every job that is still open or in progress into '+(FY+1)+', '
      +'so the new year starts on the real position rather than a blank sheet. '
-     +'<b>'+S.carry+' job'+(S.carry===1?'':'s')+' would move.</b> '
+     +'<b>'+S.carry+' job'+(S.carry===1?'':'s')+' and '+S.leads+' open lead'+(S.leads===1?'':'s')+' or quotes would move.</b> '
      +'What each job has already spent stays in the year it was spent — nothing is re-dated.'
      +'</div>';
     if(S.carry)
@@ -3144,39 +3188,64 @@ function budExcel(){
 
 /* ── archiving a year and carrying the open work over ─────────────────── */
 function budArchive(fy){
+  fy=+fy;
   if(!canYearEnd())return toast('You are not set up to close a financial year','e');
   if(fyArchived(fy))return toast(fy+' is already archived','e');
-  var S=yearSummary(fy), C=carryCandidates(fy);
+  var S=yearSummary(fy), C=carryCandidates(fy), Q=carryLeads(fy);
   cfm('Archive '+fy,
     'This freezes '+fy+'’s budget and moves <b>'+C.length+' job'+(C.length===1?'':'s')
-    +'</b> that '+(C.length===1?'is':'are')+' still open or in progress into '+(fy+1)+'.<br><br>'
+    +'</b> still open or in progress, and <b>'+Q.length+' open lead'+(Q.length===1?'':'s')
+    +' or quotes</b>, into '+(fy+1)+'.<br><br>'
     +'What each job has already spent stays in the year it was spent — nothing is re-dated, '
     +'so '+fy+'’s figures do not move.<br><br>'
     +'<b>'+S.closed+'</b> closed job'+(S.closed===1?'':'s')+' stay'+(S.closed===1?'s':'')+' in '+fy+'.',
     function(){
       var now=new Date().toISOString();
-      var work=C.map(function(o){
-        return dbPatch('orders','id=eq.'+encodeURIComponent(o.id),
-          {fy:fy+1,carried_from:fy});});
-      Promise.all(work)
+      /* a run that stopped halfway can be run again: what already moved is
+         counted, and only what is left is written */
+      var done=orders.filter(function(o){return +o.carried_from===fy;}).length;
+      var ids=function(L){return L.map(function(o){return o.id;});};
+      /* finished work that was never given a year stays in this one */
+      var stay=function(L){return ids(L.filter(function(o){
+        return !+o.fy&&fyRecYear(o)===fy&&!fyLive(o);}));};
+      var stayO=stay(orders),stayL=stay(leads),mvO=ids(C),mvL=ids(Q);
+      var write=function(t,L,body){
+        var p=Promise.resolve();
+        for(var i=0;i<L.length;i+=50)(function(part){
+          p=p.then(function(){return dbPatch(t,'id=in.('+part.join(',')+')',body);})
+           .then(function(r){
+             if((r||[]).length!==part.length)
+               throw new Error('Only '+(r||[]).length+' of '+part.length+' '+t
+                 +' were updated. '+fy+' has not been archived.');});
+        })(L.slice(i,i+50));
+        return p;
+      };
+      /* the year is only closed once every record has moved */
+      write('leads',mvL,{fy:fy+1,carried_from:fy})
+        .then(function(){return write('orders',mvO,{fy:fy+1,carried_from:fy});})
+        .then(function(){return write('leads',stayL,{fy:fy});})
+        .then(function(){return write('orders',stayO,{fy:fy});})
         .then(function(){
           return dbUpsert('budget_years',
             {fy:fy,status:'Archived',archived_at:now,
-             archived_by:cUser?cUser.name:'',carried_out:C.length},'fy');})
+             archived_by:cUser?cUser.name:'',carried_out:done+C.length},'fy');})
         .then(function(){
           return dbUpsert('budget_years',
-            {fy:fy+1,status:'Open',carried_in:C.length},'fy');})
+            {fy:fy+1,status:'Open',carried_in:done+C.length},'fy');})
         .then(function(){
           logAudit('archive financial year','budget',String(fy),
-            C.length+' job'+(C.length===1?'':'s')+' carried into '+(fy+1));
+            C.length+' job'+(C.length===1?'':'s')+' and '+Q.length+' lead'
+            +(Q.length===1?'':'s')+' carried into '+(fy+1));
           return loadAll();})
         .then(function(){return loadBudget();})
-        .then(function(){budFY=fy+1;go('budget');
-          toast(fy+' archived · '+C.length+' carried into '+(fy+1),'s');})
-        .catch(function(e){toast(e.message,'e');});
+        .then(function(){setFY(fy+1);budFY=fy+1;go('budget');
+          toast(fy+' archived · '+C.length+' job'+(C.length===1?'':'s')+' and '
+            +Q.length+' lead'+(Q.length===1?'':'s')+' carried into '+(fy+1),'s');})
+        .catch(function(e){
+          loadAll().then(function(){go('budget');});
+          toast(e.message,'e');});
     },'Archive '+fy);
 }
-
 
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -3201,7 +3270,9 @@ var STEEL_DENSITY=7850;
 /* A piece smaller than this in either direction is not worth racking. */
 var OFFCUT_MIN_MM=100;
 
-var lrates=[], lwaste=[];
+/* v115: laserRates, not lrates. lrates is the employee LABOUR rates, and
+   sharing the name wiped those out every time the platform loaded. */
+var laserRates=[], lwaste=[];
 function loadLaser(){
   return Promise.all([
     dbGetAll('laser_plates').catch(function(e){console.warn('laser_plates:',e&&e.message);return[];}),
@@ -3211,7 +3282,7 @@ function loadLaser(){
     dbGetAll('laser_rates').catch(function(){return[];}),
     dbGetAll('laser_waste').catch(function(){return[];})
   ]).then(function(r){lplates=r[0]||[];lnests=r[1]||[];lparts=r[2]||[];lwis=r[3]||[];
-    lrates=r[4]||[];lwaste=r[5]||[];});
+    laserRates=r[4]||[];lwaste=r[5]||[];});
 }
 
 /* ── weight ──────────────────────────────────────────────────────────────
@@ -3698,7 +3769,7 @@ function lasMarkCut(nestNo){
    figure \u2014 the screen says so rather than inventing one. */
 function sellKg(material,thickness){
   var mat=String(material||'').trim().toUpperCase(), t=num(thickness);
-  var act=lrates.filter(function(r){return r.active!==false;});
+  var act=laserRates.filter(function(r){return r.active!==false;});
   var exact=act.filter(function(r){
     return String(r.material||'').trim().toUpperCase()===mat
       &&Math.abs(num(r.thickness)-t)<0.051;})[0];
@@ -5649,13 +5720,6 @@ function lasAdhocOpen(){
       .catch(function(e){toast(e.message,'e');});
   });
 }
-function nextNestNo(){
-  var y=new Date().getFullYear(),n=0;
-  lnests.forEach(function(x){
-    var m=new RegExp('^NEST-'+y+'-(\\\\d+)$','i').exec(String(x.nest_no||'').trim());
-    if(m){var v=parseInt(m[1],10);if(isFinite(v)&&v>n)n=v;}});
-  return 'NEST-'+y+'-'+String(n+1).padStart(4,'0');
-}
 
 /* Lize's decision. Until she releases it, no steel moves. */
 function lasRelease(nestNo,ok){
@@ -6801,10 +6865,10 @@ function oReturnToQuote(id){
     if(lead){
       var ln=(lead.notes||'');
       if(note)ln=(ln?ln+' | ':'')+'Returned from Order Book '+td()+': '+note;
-      p=dbPatch('leads','id=eq.'+lead.id,{status:st,notes:ln,quote_val:+o.order_val||0});
+      p=dbPatch('leads','id=eq.'+lead.id,{status:st,notes:ln,quote_val:+o.order_val||0,fy:+o.fy||fyNew(td())});
     }else{
       p=dbPost('leads',{ref:o.ref,client:o.client,bu:o.bu,type:o.type||'',contact:'',
-        received:o.received||td(),quote_due:td(),status:st,quote_val:+o.order_val||0,
+        received:o.received||td(),fy:+o.fy||fyNew(td()),quote_due:td(),status:st,quote_val:+o.order_val||0,
         notes:'Returned from Order Book '+td()+(note?': '+note:'')});
     }
     p.then(function(){
@@ -7475,7 +7539,7 @@ function wonToOrder(id){
   document.getElementById('cancelWon').addEventListener('click',closeM);
   document.getElementById('confirmWon').addEventListener('click',function(){
     var order={ref:gv('wOr'),client:gv('wOc'),client_po:gv('wOcpo'),entity:entOf(l).k,
-      fy:fyOf(fmtD(gv('wOrec'))||td()),
+      fy:fyNew(fmtD(gv('wOrec'))||td()),
       est_value:l.est_value,est_material:l.est_material,est_labour:l.est_labour,
       est_hrs:l.est_hrs,est_kg:l.est_kg,est_quote_no:l.est_quote_no,bu:gv('wOb'),type:gv('wOt'),order_val:gvn('wOv'),mat_budget:gvn('wOmb'),lab_budget:gvn('wOlb'),received:fmtD(gv('wOrec')),due:fmtD(gv('wOd')),status:'Open',job_cards:0,invoiced:false,notes:gv('wOn'),
       route:woRoute.join(', '),current_bu:woRoute[0]||gv('wOb')||''};
@@ -7586,6 +7650,7 @@ function oLead(id){
       }
     }
     var b={ref:newRef,client:gv('mLc'),bu:gv('mLb'),entity:gv('mLe'),type:gv('mLt'),contact:gv('mLct'),received:fmtD(gv('mLrec')),quote_due:fmtD(gv('mLd')),status:gv('mLs'),quote_val:gvn('mLv'),notes:gv('mLn')};
+    b.fy=id?fyKeep(l,b.received||td()):fyNew(b.received||td());
     var p=id?dbPatch('leads','id=eq.'+id,b):dbPost('leads',b);
     p.then(function(){closeM();return loadAll();}).then(function(){go('leads');toast('Lead saved','s');}).catch(function(e){toast(e.message,'e');});
   });
@@ -7623,7 +7688,7 @@ function oOrder(id){
   document.getElementById('cancelOrd').addEventListener('click',closeM);
   document.getElementById('saveOrd').addEventListener('click',function(){
     var b={ref:gv('mOr'),client:gv('mOc'),client_po:gv('mOcpo'),entity:gv('mOe'),
-      fy:fyOf(fmtD(gv('mOrec'))||td()),project_ref:gv('mOproj'),bu:gv('mOb'),type:gv('mOt'),order_val:gvn('mOv'),mat_budget:gvn('mOmb'),lab_budget:gvn('mOlb'),est_hrs:gvn('mOeh'),est_kg:gvn('mOek'),est_overhead:gvn('mOeo'),est_value:gvn('mOev'),received:fmtD(gv('mOrec')),due:fmtD(gv('mOd')),status:gv('mOs'),job_cards:id?(function(){for(var i=0;i<orders.length;i++){if(orders[i].id===id)return orders[i].job_cards||0;}return 0;})():0,invoiced:false,notes:gv('mOn')};
+      fy:id?fyKeep(o,fmtD(gv('mOrec'))||td()):fyNew(fmtD(gv('mOrec'))||td()),project_ref:gv('mOproj'),bu:gv('mOb'),type:gv('mOt'),order_val:gvn('mOv'),mat_budget:gvn('mOmb'),lab_budget:gvn('mOlb'),est_hrs:gvn('mOeh'),est_kg:gvn('mOek'),est_overhead:gvn('mOeo'),est_value:gvn('mOev'),received:fmtD(gv('mOrec')),due:fmtD(gv('mOd')),status:gv('mOs'),job_cards:id?(function(){for(var i=0;i<orders.length;i++){if(orders[i].id===id)return orders[i].job_cards||0;}return 0;})():0,invoiced:id?o.invoiced===true:false,notes:gv('mOn')};
     var p=id?dbPatch('orders','id=eq.'+id,b):dbPost('orders',b);
     p.then(function(){closeM();return loadAll();}).then(function(){go('orders');toast('Order saved','s');}).catch(function(e){toast(e.message,'e');});
   });
@@ -8779,6 +8844,7 @@ function oSubJob(masterId){
       mat_budget:gvn('sjMB'),
       lab_budget:gvn('sjLB'),
       received:td(),
+      fy:fyNew(td()),
       due:fmtD(gv('sjDue')),
       status:'Open',
       job_cards:0,
@@ -12244,16 +12310,16 @@ function fabSpreadDlg(){
   if(sel)sel.addEventListener('change',function(){
     fabSpreadJob=sel.value;
     document.getElementById('fsBody').innerHTML=body(sel.value);});
-  var go=document.getElementById('fsGo');
-  if(go)go.addEventListener('click',async function(){
+  var goBtn=document.getElementById('fsGo');
+  if(goBtn)goBtn.addEventListener('click',async function(){
     var id=(document.getElementById('fsJob')||{}).value||jid;
     var p=fabPlanSpread(id,{keepDone:true});
     if(p.err){toast(p.err);return;}
-    go.disabled=true;go.textContent='Allocating…';
+    goBtn.disabled=true;goBtn.textContent='Allocating…';
     try{await fabApplySpread(id,p.plan);closeM();
       toast(p.plan.length+' assemblies allocated and booked onto the calendar');
       go('planner');}
-    catch(e){go.disabled=false;go.textContent='Allocate it';
+    catch(e){goBtn.disabled=false;goBtn.textContent='Allocate it';
       toast('Could not save the allocation: '+(e.message||e));}
   });
 }
@@ -12669,7 +12735,6 @@ function hrs(v){
   return (Math.abs(n-Math.round(n))<0.05?String(Math.round(n))
           :n.toFixed(1)).replace('.',',');
 }
-function R0(x){return 'R'+Math.round(+x||0);}
 /* R() rounds to whole rands, which is right for an order value and far too
    coarse for the rand in a kilogram. */
 function R2(x){return 'R\u202f'+N2(num(x));}
@@ -21547,6 +21612,7 @@ function packBind(){
   Array.prototype.forEach.call(document.querySelectorAll('.csXlP'),function(b){
     b.addEventListener('click',function(){exportCosting(b.getAttribute('data-id'));});});
 }
+var STAGE_NAMES={2:'Quote',3:'Internal Request',4:'Purchase Order',5:'Certificate',6:'Delivery Note',7:'Invoice',8:'Proof of Payment'};
 function printPackIndex(){
   var o=findOrder(curJob)||{},D=jobDocs(curJob),L=jobLines(curJob);
   var rows=D.slice().sort(function(a,b){return (+a.stage||0)-(+b.stage||0);}).map(function(d,i){
