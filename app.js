@@ -228,7 +228,7 @@ function gvn(id){return num(gv(id));}
 function loadAll(){
   sync(true,'Loading...');
   return Promise.all([dbGetAll('leads'),dbGetAll('orders'),dbGetAll('supplier_pos'),dbGetAll('invoices'),dbGet('labour_rates').catch(function(){return[];}),dbGetAll('work_instructions').catch(function(){return[];}),dbGet('month_settings').catch(function(){return[];}),dbGetAll('planner_items').catch(function(){return[];}),dbGetAll('drawings').catch(function(){return[];}),dbGet('bep_data').catch(function(){return[];}),dbGet('projects').catch(function(){return[];}),dbGet('site_instructions').catch(function(){return[];}),dbGet('progress_claims').catch(function(){return[];})]).then(function(res){
-    leads=res[0];orders=res[1];spos=res[2];jcs=[];invs=res[3];lrates=res[4]||[];wis=res[5]||[];msettings=res[6]||[];planr=(res[7]||[]).sort(function(a,b){return (+a.seq||0)-(+b.seq||0);});drws=res[8]||[];bepd=res[9]||[];projects=res[10]||[];sis=res[11]||[];pclaims=res[12]||[];
+    leads=res[0];orders=res[1];spos=res[2];jcs=[];invs=res[3];lrates=(res[4]||[]).map(lrNow);wis=res[5]||[];msettings=res[6]||[];planr=(res[7]||[]).sort(function(a,b){return (+a.seq||0)-(+b.seq||0);});drws=res[8]||[];bepd=res[9]||[];projects=res[10]||[];sis=res[11]||[];pclaims=res[12]||[];
     return Promise.all([loadProc(),loadFin(),loadEU(),loadHO(),loadFleet(),loadFab(),
       loadProcess(),loadLday(),loadClose(),loadBudget(),loadLaser()]);
   }).then(function(){
@@ -609,8 +609,7 @@ function getJobCostPct(ref,quoteVal){
     labData.forEach(function(e){
       if(!e.emp)return;
       var hrs=(+e.mon||0)+(+e.tue||0)+(+e.wed||0)+(+e.thu||0)+(+e.fri||0)+(+e.sat||0);
-      var rate=0;for(var i=0;i<lrates.length;i++){if(lrates[i].emp_name===e.emp){rate=+lrates[i].rate||0;break;}}
-      labCost+=hrs*rate;
+      labCost+=wiRowCost(w,e);
     });
   });
   var matPct=matBudget>0?Math.round(matSpent/matBudget*100):-1;
@@ -6907,15 +6906,13 @@ function projActualCost(ref){
       ld.forEach(function(e){
         if(!e.emp)return;
         var h=(+e.mon||0)+(+e.tue||0)+(+e.wed||0)+(+e.thu||0)+(+e.fri||0)+(+e.sat||0);
-        var rt=0;for(var i=0;i<lrates.length;i++){if(lrates[i].emp_name===e.emp){rt=+lrates[i].rate||0;break;}}
-        hrs+=h;lab+=h*rt;tons+=(+e.kg||0);
+        hrs+=h;lab+=wiRowCost(w,e);tons+=(+e.kg||0);
       });
       var sd=jrows(w&&w.standing_data);
       sd.forEach(function(e){
         if(!e.emp)return;
         var h=(+e.mon||0)+(+e.tue||0)+(+e.wed||0)+(+e.thu||0)+(+e.fri||0)+(+e.sat||0);
-        var rt=0;for(var i=0;i<lrates.length;i++){if(lrates[i].emp_name===e.emp){rt=+lrates[i].rate||0;break;}}
-        lab+=h*rt;
+        lab+=wiRowCost(w,e);
       });
     });
   });
@@ -7039,8 +7036,7 @@ function rProjectDetail(){
       ld.forEach(function(e){
         if(!e.emp)return;
         var h=(+e.mon||0)+(+e.tue||0)+(+e.wed||0)+(+e.thu||0)+(+e.fri||0)+(+e.sat||0);
-        var rt=0;for(var i=0;i<lrates.length;i++){if(lrates[i].emp_name===e.emp){rt=+lrates[i].rate||0;break;}}
-        lab+=h*rt;kg+=(+e.kg||0);
+        lab+=wiRowCost(w,e);kg+=(+e.kg||0);
       });
     });
     return '<tr><td class="mono" style="font-weight:600">'+o.ref+'</td>'
@@ -7561,7 +7557,7 @@ function toFinance(id){
   var matCost=linked.reduce(function(s,p){return s+(+p.amount||0);},0);
   // Labour from WI forms — per employee × their individual rate
   var jobWIs=wis.filter(function(w){return sameRef(w.job_ref,o.ref);});
-  var empTotals={};
+  var empTotals={},labCost=0;
   jobWIs.forEach(function(w){
     var labData=jrows(w&&w.labour_data);
     labData.forEach(function(e){
@@ -7569,16 +7565,12 @@ function toFinance(id){
       var hrs=(+e.mon||0)+(+e.tue||0)+(+e.wed||0)+(+e.thu||0)+(+e.fri||0)+(+e.sat||0);
       if(!empTotals[e.emp])empTotals[e.emp]=0;
       empTotals[e.emp]+=hrs;
+      labCost+=wiRowCost(w,e);
     });
   });
-  var labCost=0;
   var labHrs=0;
   Object.keys(empTotals).forEach(function(empName){
-    var rate=0;
-    for(var i=0;i<lrates.length;i++){if(lrates[i].emp_name===empName){rate=+lrates[i].rate||0;break;}}
-    var hrs=empTotals[empName];
-    labHrs+=hrs;
-    labCost+=hrs*rate;
+    labHrs+=empTotals[empName];
   });
   labCost=Math.round(labCost);
   // Standing time cost
@@ -7588,9 +7580,7 @@ function toFinance(id){
     stData.forEach(function(e){
       if(!e.emp)return;
       var hrs=(+e.mon||0)+(+e.tue||0)+(+e.wed||0)+(+e.thu||0)+(+e.fri||0)+(+e.sat||0);
-      var rate=0;
-      for(var i=0;i<lrates.length;i++){if(lrates[i].emp_name===e.emp){rate=+lrates[i].rate||0;break;}}
-      stCost+=hrs*rate;
+      stCost+=wiRowCost(w,e);
     });
   });
   stCost=Math.round(stCost);
@@ -7891,27 +7881,26 @@ function expJC(){
 function calcInvLive(jobRef){
   var matSpent=spos.filter(function(p){return sameRef(p.job_ref,jobRef);}).reduce(function(s,p){return s+(+p.amount||0);},0);
   var jobWIs=wis.filter(function(w){return sameRef(w.job_ref,jobRef);});
-  var empTotals={},stTotals={};
+  var empTotals={},stTotals={},labCost=0,stCost=0;
   jobWIs.forEach(function(w){
     var labData=jrows(w&&w.labour_data);
     labData.forEach(function(e){
       if(!e.emp)return;
       var hrs=(+e.mon||0)+(+e.tue||0)+(+e.wed||0)+(+e.thu||0)+(+e.fri||0)+(+e.sat||0);
       if(!empTotals[e.emp])empTotals[e.emp]=0;
-      empTotals[e.emp]+=hrs;
+      empTotals[e.emp]+=hrs;labCost+=wiRowCost(w,e);
     });
     var stData=jrows(w&&w.standing_data);
     stData.forEach(function(e){
       if(!e.emp)return;
       var hrs=(+e.mon||0)+(+e.tue||0)+(+e.wed||0)+(+e.thu||0)+(+e.fri||0)+(+e.sat||0);
       if(!stTotals[e.emp])stTotals[e.emp]=0;
-      stTotals[e.emp]+=hrs;
+      stTotals[e.emp]+=hrs;stCost+=wiRowCost(w,e);
     });
   });
-  function rateOf(n){for(var i=0;i<lrates.length;i++){if(lrates[i].emp_name===n)return +lrates[i].rate||0;}return 0;}
-  var labHrs=0,labCost=0,stHrs=0,stCost=0;
-  Object.keys(empTotals).forEach(function(n){labHrs+=empTotals[n];labCost+=empTotals[n]*rateOf(n);});
-  Object.keys(stTotals).forEach(function(n){stHrs+=stTotals[n];stCost+=stTotals[n]*rateOf(n);});
+  var labHrs=0,stHrs=0;
+  Object.keys(empTotals).forEach(function(n){labHrs+=empTotals[n];});
+  Object.keys(stTotals).forEach(function(n){stHrs+=stTotals[n];});
   return {matSpent:Math.round(matSpent),labHrs:labHrs,labCost:Math.round(labCost),stHrs:stHrs,stCost:Math.round(stCost),poCount:spos.filter(function(p){return sameRef(p.job_ref,jobRef);}).length,wiCount:jobWIs.length};
 }
 
@@ -7979,295 +7968,529 @@ function expFin(){
 
 
 // ── LABOUR RATES ─────────────────────────────────────────────────────────────
+/* v116: a rate has a date it starts from.
 
-// ── UPGRADED JOB CARD FORM ────────────────────────────────────────────────────
-function oJCFull(editId){
-  var j=editId?(function(){for(var i=0;i<jcs.length;i++){if(jcs[i].id===editId)return jcs[i];}return null;})():null;
-  var availOrds=editId?orders:getOpenOrders();
-  var ordOpts=availOrds.map(function(o){return '<option value="'+o.ref+'"'+(j&&j.job_ref===o.ref?' selected':'')+'>'+o.ref+' — '+o.client+'</option>';}).join('');
-  if(!ordOpts)ordOpts='<option value="">No open orders available</option>';
-  var initJob=j?j.job_ref:(availOrds.length?availOrds[0].ref:'');
-  var initBU=j?j.bu:(availOrds.length?availOrds[0].bu:'');
-  var initRef=j?j.jcref:autoJCRef(initJob);
-  // Build employee dropdowns from labour rates
-  var empOpts='<option value="">Select employee...</option>'+lrates.filter(function(r){return r.active;}).map(function(r){return '<option value="'+r.emp_name+'">'+r.emp_name+' ('+r.trade+') — '+R2(+r.rate)+'/hr</option>';}).join('');
-  // Labour rows — 10 rows
-  var labRows='';
-  var labData=jrows(j&&j.labour_data);
-  for(var i=0;i<10;i++){
-    var ld=labData[i]||{emp:'',trade:'',mon:0,tue:0,wed:0,thu:0,fri:0,sat:0};
-    labRows+='<tr><td><select class="lab-emp" data-row="'+i+'" style="width:100%;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px"><option value="">—</option>'+lrates.filter(function(r){return r.active;}).map(function(r){return '<option value="'+r.emp_name+'"'+(ld.emp===r.emp_name?' selected':'')+'>'+r.emp_name+'</option>';}).join('')+'</select></td>'
-    +'<td><input type="text" inputmode="decimal" class="lab-mon" data-row="'+i+'" value="'+(ld.mon||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
-    +'<td><input type="text" inputmode="decimal" class="lab-tue" data-row="'+i+'" value="'+(ld.tue||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
-    +'<td><input type="text" inputmode="decimal" class="lab-wed" data-row="'+i+'" value="'+(ld.wed||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
-    +'<td><input type="text" inputmode="decimal" class="lab-thu" data-row="'+i+'" value="'+(ld.thu||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
-    +'<td><input type="text" inputmode="decimal" class="lab-fri" data-row="'+i+'" value="'+(ld.fri||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
-    +'<td><input type="text" inputmode="decimal" class="lab-sat" data-row="'+i+'" value="'+(ld.sat||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
-    +'<td class="mono" id="labTot'+i+'" style="font-size:11px;text-align:center;font-weight:600">0</td></tr>';
+   Labour cost is worked out live, from the hours on each Work Instruction
+   and the rate on this page. With one rate per person, changing it re-costed
+   every hour that person ever worked. rate_log keeps the rates a person has
+   been on: [{rate, from, by, at}], oldest first. The first has no date and
+   covers everything before the second. Somebody whose rate has never changed
+   has no log, and the plain rate column answers for every date. */
+function lrLog(r){
+  var L=r&&r.rate_log;
+  if(typeof L==='string'){try{L=JSON.parse(L);}catch(e){L=[];}}
+  if(!Array.isArray(L))return [];
+  return L.slice().sort(function(a,b){
+    return String(a.from||'').localeCompare(String(b.from||''));});
+}
+function rateOn(r,date){
+  var L=lrLog(r);
+  if(!L.length)return +r.rate||0;
+  var d=String(date||td()).slice(0,10),v=+L[0].rate||0;
+  L.forEach(function(x){if(!x.from||x.from<=d)v=+x.rate||0;});
+  return v;
+}
+/* the rate column always reads as today's, so a change dated ahead takes
+   effect on its own day without anybody touching it */
+function lrNow(r){
+  if(lrLog(r).length)r.rate=rateOn(r,td());
+  return r;
+}
+/* the next one waiting to start, if there is one */
+function lrAhead(r){
+  var t=td();
+  return lrLog(r).filter(function(x){return x.from&&x.from>t;})[0]||null;
+}
+/* The log with a new rate starting on a date. Anything logged from that date
+   on is replaced: the newest list is the one that counts. */
+function lrAdd(r,rate,from){
+  var L=lrLog(r);
+  if(!L.length)L=(+r.rate>0)?[{rate:+r.rate,from:null}]:[];
+  if(!L.length)return [{rate:rate,from:null}];   /* never had one: it covers everything */
+  L=L.filter(function(x){return !x.from||x.from<from;});
+  if((+L[L.length-1].rate||0)!==rate)
+    L.push({rate:rate,from:from,by:(cUser&&cUser.name)||'',at:new Date().toISOString()});
+  return L;
+}
+/* What one line of a Work Instruction cost, each day at that day's rate. */
+function wiRowCost(w,e){
+  var r=null;
+  for(var i=0;i<lrates.length;i++)if(lrates[i].emp_name===e.emp){r=lrates[i];break;}
+  if(!r)return 0;
+  var mon=wiWeekStart(w);
+  if(!mon){
+    var c=String((w&&w.created_at)||'').slice(0,10);
+    mon=/^\d{4}-\d{2}-\d{2}$/.test(c)?fdMonday(c):null;
   }
-  // Standing time rows — 5 rows
-  var stRows='';
-  var stData=jrows(j&&j.standing_data);
-  for(var k=0;k<5;k++){
-    var sd=stData[k]||{emp:'',reason:'',mon:0,tue:0,wed:0,thu:0,fri:0,sat:0};
-    stRows+='<tr><td><select class="st-emp" style="width:100%;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px"><option value="">—</option>'+lrates.filter(function(r){return r.active;}).map(function(r){return '<option value="'+r.emp_name+'"'+(sd.emp===r.emp_name?' selected':'')+'>'+r.emp_name+'</option>';}).join('')+'</select></td>'
-    +'<td><input type="text" class="st-rsn" value="'+(sd.reason||'')+'" placeholder="Reason" style="width:90px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px"></td>'
-    +'<td><input type="text" inputmode="decimal" class="st-mon" value="'+(sd.mon||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
-    +'<td><input type="text" inputmode="decimal" class="st-tue" value="'+(sd.tue||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
-    +'<td><input type="text" inputmode="decimal" class="st-wed" value="'+(sd.wed||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
-    +'<td><input type="text" inputmode="decimal" class="st-thu" value="'+(sd.thu||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
-    +'<td><input type="text" inputmode="decimal" class="st-fri" value="'+(sd.fri||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td>'
-    +'<td><input type="text" inputmode="decimal" class="st-sat" value="'+(sd.sat||0)+'" style="width:38px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0" max="24"></td></tr>';
-  }
-  // Material rows — 10 rows
-  var matRows='';
-  var matData=jrows(j&&j.mat_data);
-  for(var m=0;m<10;m++){
-    var md=matData[m]||{desc:'',qty:0,unit:'',cost:0};
-    matRows+='<tr><td style="width:30px;color:#a0aec0;font-size:11px;text-align:center">'+(m+1)+'</td>'
-    +'<td><input type="text" class="mat-desc" value="'+(md.desc||'')+'" style="width:100%;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px"></td>'
-    +'<td><input type="text" inputmode="decimal" class="mat-qty" value="'+(md.qty||0)+'" style="width:50px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center" min="0"></td>'
-    +'<td><input type="text" class="mat-unit" value="'+(md.unit||'')+'" placeholder="kg/m/ea" style="width:50px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:center"></td>'
-    +'<td><input type="text" inputmode="decimal" class="mat-cost" value="'+(md.cost||0)+'" style="width:70px;font-size:11px;padding:3px;border:1px solid var(--border);border-radius:4px;text-align:right" min="0"></td>'
-    +'<td class="mono" id="matTot'+m+'" style="font-size:11px;text-align:right;font-weight:600">R 0</td></tr>';
-  }
-
-  openM('<div class="mtitle">'+(editId?'Edit job card':'New job card — Daily Capture')+'</div>'
-  // Job Info
-  +'<div class="mfr"><label>Order number (MM ref)</label><select id="mJj" onchange="onJCOrderChange()"><option value="">Select order...</option>'+ordOpts+'</select></div>'
-  +'<div class="f2"><div class="mfr"><label>JC ref</label><input id="mJr" value="'+initRef+'"></div><div class="mfr"><label>Business unit</label><input id="mJb" value="'+initBU+'" readonly style="background:#f4f6f9"></div></div>'
-  +'<div class="f2"><div class="mfr"><label>Foreman</label><input id="mJfm" value="'+(j?j.foreman||'':'')+'"></div><div class="mfr"><label>Priority</label><select id="mJpri"><option'+(j&&j.priority==='High'?' selected':'')+'>High</option><option'+((!j||j.priority==='Normal')?' selected':'')+'>Normal</option><option'+(j&&j.priority==='Low'?' selected':'')+'>Low</option></select></div></div>'
-  +'<div class="mfr"><label>Description</label><input id="mJd" value="'+(j?j.description||'':'')+'"></div>'
-  // Material Cost section
-  +'<div style="margin:14px 0 6px;font-size:11px;font-weight:700;color:var(--navy);text-transform:uppercase;letter-spacing:.07em;border-bottom:2px solid var(--navy);padding-bottom:4px">3. Material Cost</div>'
-  +'<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);width:30px">#</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:left">Description</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center">Qty</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center">Unit</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:right">Unit Cost</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:right">Total</th></tr></thead><tbody id="matBody">'+matRows+'</tbody><tfoot><tr><td colspan="5" style="padding:6px 5px;font-weight:700;text-align:right;font-size:11px">TOTAL MATERIAL COST:</td><td id="matGrandTotal" style="padding:6px 5px;font-weight:700;font-family:\'DM Mono\',monospace;text-align:right;color:var(--navy)">R 0</td></tr></tfoot></table></div>'
-  +'<div class="f2" style="margin-top:8px"><div class="mfr"><label>Material budget (R)</label><input type="text" inputmode="decimal" id="mJmb" value="'+(j?j.mat_budget||0:0)+'"></div><div class="mfr"><label>Material actual (R) — auto from above</label><input type="text" inputmode="decimal" id="mJma" value="'+(j?j.mat_actual||0:0)+'" style="background:#f4f6f9" readonly></div></div>'
-  // Labour Hours section
-  +'<div style="margin:14px 0 6px;font-size:11px;font-weight:700;color:var(--navy);text-transform:uppercase;letter-spacing:.07em;border-bottom:2px solid var(--navy);padding-bottom:4px">4. Labour Hours</div>'
-  +'<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:left;min-width:120px">Employee</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Mon</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Tue</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Wed</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Thu</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Fri</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Sat</th><th style="padding:5px;background:#fafbfc;border-bottom:1px solid var(--border);text-align:center;width:42px">Total</th></tr></thead><tbody id="labBody">'+labRows+'</tbody><tfoot><tr><td style="padding:6px 5px;font-weight:700;font-size:11px">TOTAL HOURS:</td><td colspan="6"></td><td id="labGrandTotal" style="padding:6px 5px;font-weight:700;font-family:\'DM Mono\',monospace;text-align:center;color:var(--navy)">0</td></tr></tfoot></table></div>'
-  +'<div class="f2" style="margin-top:8px"><div class="mfr"><label>Budget hours</label><input type="text" inputmode="decimal" id="mJbh" value="'+(j?j.budget_hrs||0:0)+'"></div><div class="mfr"><label>Actual hours — auto from above</label><input type="text" inputmode="decimal" id="mJah" value="'+(j?j.actual_hrs||0:0)+'" style="background:#f4f6f9" readonly></div></div>'
-  // Standing Time section
-  +'<div style="margin:14px 0 6px;font-size:11px;font-weight:700;color:#9b1c1c;text-transform:uppercase;letter-spacing:.07em;border-bottom:2px solid #9b1c1c;padding-bottom:4px">5. Standing Time</div>'
-  +'<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:left;min-width:120px">Employee</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:left;min-width:100px">Reason</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:center;width:42px">Mon</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:center;width:42px">Tue</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:center;width:42px">Wed</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:center;width:42px">Thu</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:center;width:42px">Fri</th><th style="padding:5px;background:#fff5f5;border-bottom:1px solid var(--border);text-align:center;width:42px">Sat</th></tr></thead><tbody id="stBody">'+stRows+'</tbody></table></div>'
-  // Status and save
-  +'<div class="f2" style="margin-top:12px"><div class="mfr"><label>Status</label><select id="mJs">'+['Open','In progress','Completed'].map(function(s){return '<option'+(j&&j.status===s?' selected':'')+'>'+s+'</option>';}).join('')+'</select></div><div class="mfr"><label>Week starting (date)</label><input type="date" id="mJwk" value="'+(j?j.week_start||td():td())+'"></div></div>'
-  +'<div class="mfoot"><button class="btn" id="cancelJC">Cancel</button><button class="btn btn-p" id="saveJC">'+(editId?'Update job card':'Save job card')+'</button></div>');
-
-  // Wire up totals calculators
-  setTimeout(function(){
-    function calcLabRow(i){
-      var days=['mon','tue','wed','thu','fri','sat'];
-      var tot=0;
-      days.forEach(function(d){var el=document.querySelector('.lab-'+d+'[data-row="'+i+'"]');if(el)tot+=(num(el.value)||0);});
-      var tEl=document.getElementById('labTot'+i);if(tEl)tEl.textContent=tot;
-      calcLabTotal();
-    }
-    function calcLabTotal(){
-      var total=0;
-      for(var i=0;i<10;i++){var el=document.getElementById('labTot'+i);if(el)total+=(+el.textContent||0);}
-      var gt=document.getElementById('labGrandTotal');if(gt)gt.textContent=total;
-      var ah=document.getElementById('mJah');if(ah)ah.value=total;
-    }
-    function calcMatRow(m){
-      var qty=num((document.querySelectorAll('.mat-qty')[m]||{}).value);
-      var cost=num((document.querySelectorAll('.mat-cost')[m]||{}).value);
-      var tot=qty*cost;
-      var tEl=document.getElementById('matTot'+m);if(tEl)tEl.textContent='R '+Math.round(tot).toLocaleString('en-ZA');
-      calcMatTotal();
-    }
-    function calcMatTotal(){
-      var total=0;
-      for(var m=0;m<10;m++){var qty=num((document.querySelectorAll('.mat-qty')[m]||{}).value);var cost=num((document.querySelectorAll('.mat-cost')[m]||{}).value);total+=qty*cost;}
-      var gt=document.getElementById('matGrandTotal');if(gt)gt.textContent='R '+Math.round(total).toLocaleString('en-ZA');
-      var ma=document.getElementById('mJma');if(ma)ma.value=Math.round(total);
-    }
-    // Init totals
-    for(var i=0;i<10;i++){calcLabRow(i);}
-    for(var m=0;m<10;m++){calcMatRow(m);}
-    // Event listeners
-    document.querySelectorAll('.lab-mon,.lab-tue,.lab-wed,.lab-thu,.lab-fri,.lab-sat').forEach(function(el){
-      el.addEventListener('input',function(){calcLabRow(+this.getAttribute('data-row'));});
-    });
-    document.querySelectorAll('.mat-qty,.mat-cost').forEach(function(el,idx){
-      el.addEventListener('input',function(){calcMatRow(Math.floor(idx/2));});
-    });
-
-    document.getElementById('cancelJC').addEventListener('click',closeM);
-    document.getElementById('saveJC').addEventListener('click',function(){
-      var jobRef=gv('mJj');
-      if(!jobRef){toast('Please select an order','e');return;}
-      var ord=null;for(var i=0;i<orders.length;i++){if(sameRef(orders[i].ref,jobRef)){ord=orders[i];break;}}
-      // Collect labour data
-      var labArr=[];
-      for(var i=0;i<10;i++){
-        var emp=document.querySelectorAll('.lab-emp')[i];
-        if(emp&&emp.value){
-          labArr.push({emp:emp.value,mon:num((document.querySelectorAll('.lab-mon')[i]||{}).value),tue:num((document.querySelectorAll('.lab-tue')[i]||{}).value),wed:num((document.querySelectorAll('.lab-wed')[i]||{}).value),thu:num((document.querySelectorAll('.lab-thu')[i]||{}).value),fri:num((document.querySelectorAll('.lab-fri')[i]||{}).value),sat:num((document.querySelectorAll('.lab-sat')[i]||{}).value)});
-        }
-      }
-      // Collect standing time
-      var stArr=[];
-      var stEmps=document.querySelectorAll('.st-emp');
-      var stRsns=document.querySelectorAll('.st-rsn');
-      for(var k=0;k<5;k++){
-        if(stEmps[k]&&stEmps[k].value){
-          stArr.push({emp:stEmps[k].value,reason:stRsns[k]?stRsns[k].value:'',mon:num((document.querySelectorAll('.st-mon')[k]||{}).value),tue:num((document.querySelectorAll('.st-tue')[k]||{}).value),wed:num((document.querySelectorAll('.st-wed')[k]||{}).value),thu:num((document.querySelectorAll('.st-thu')[k]||{}).value),fri:num((document.querySelectorAll('.st-fri')[k]||{}).value),sat:num((document.querySelectorAll('.st-sat')[k]||{}).value)});
-        }
-      }
-      // Collect material data
-      var matArr=[];
-      for(var m=0;m<10;m++){
-        var desc=document.querySelectorAll('.mat-desc')[m];
-        if(desc&&desc.value){
-          matArr.push({desc:desc.value,qty:num((document.querySelectorAll('.mat-qty')[m]||{}).value),unit:document.querySelectorAll('.mat-unit')[m]?(document.querySelectorAll('.mat-unit')[m].value||''):'',cost:num((document.querySelectorAll('.mat-cost')[m]||{}).value)});
-        }
-      }
-      var totalActHrs=gvn('mJah');
-      var totalMatActual=gvn('mJma');
-      var data={jcref:gv('mJr'),job_ref:jobRef,bu:ord?ord.bu:gv('mJb'),description:gv('mJd'),foreman:gv('mJfm'),priority:gv('mJpri'),assigned:gv('mJfm'),budget_hrs:gvn('mJbh'),actual_hrs:totalActHrs,mat_budget:gvn('mJmb'),mat_actual:totalMatActual,status:gv('mJs'),week_start:fmtD(gv('mJwk')),labour_data:JSON.stringify(labArr),standing_data:JSON.stringify(stArr),mat_data:JSON.stringify(matArr)};
-      var pr=editId?dbPatch('job_cards','id=eq.'+editId,data):dbPost('job_cards',data);
-      pr.then(function(){closeM();return loadAll();}).then(function(){go('jc');toast(editId?'Job card updated':'Job card saved','s');}).catch(function(e){toast(e.message,'e');});
-    });
-  },100);
+  var t=0;
+  WI_DAYS.forEach(function(d,k){
+    var h=+e[d]||0;
+    if(h)t+=h*rateOn(r,mon?fdAdd(mon,k):td());});
+  return t;
+}
+function canLRates(){return canAll()||canLabour();}
+function lrDay(v){return v?fd(String(v).slice(0,10)):'<span style="color:#cbd5e0">—</span>';}
+/* a moment, on the reader's own clock rather than in UTC */
+function lrWhen(v){var d=v?new Date(v):null;return d&&!isNaN(d.getTime())?fd(dstr(d)):'—';}
+function lrStamp(){return {updated_on:new Date().toISOString(),updated_by:(cUser&&cUser.name)||''};}
+/* a column that is not there yet reads like a fault in the page */
+function lrErr(e){
+  var m=String((e&&e.message)||e||'');
+  return /column|schema cache/i.test(m)
+    ?'The database is not ready for this yet. Run MM_Platform_v138_labour_rates.sql in Supabase, then try again.':m;
 }
 
-function oAPIKey(){
-  var cur=localStorage.getItem('mm_anthropic_key')||'';
-  openM('<div class="mtitle">🔑 Anthropic API Key</div>'
-  +'<p style="font-size:12px;color:#718096;margin-bottom:14px">Enter your Anthropic API key. It is stored only in this browser and never sent anywhere except Anthropic.</p>'
-  +'<div class="mfr"><label>API Key (starts with sk-ant-...)</label><input id="apiKeyInput" type="password" value="'+cur+'" placeholder="sk-ant-api03-..." style="font-family:monospace;font-size:11px"></div>'
-  +(cur?'<p style="font-size:11px;color:#276749;margin-bottom:8px">✓ Key is set</p>':'<p style="font-size:11px;color:#c53030;margin-bottom:8px">⚠ No key set — PDF upload will not work</p>')
-  +'<div class="mfoot"><button class="btn" id="cancelAPIKey">Cancel</button><button class="btn btn-p" id="saveAPIKey">Save key</button></div>');
-  document.getElementById('cancelAPIKey').addEventListener('click',closeM);
-  document.getElementById('saveAPIKey').addEventListener('click',function(){
-    var k=document.getElementById('apiKeyInput').value.trim();
-    if(!k){toast('Please enter a key','e');return;}
-    localStorage.setItem('mm_anthropic_key',k);
-    closeM();
-    toast('API key saved — PDF upload ready','s');
-  });
-}
-
-// BU Labour Rates
-var BU_RATES={'Fabrication':114.00,'Construction':102.66,'Pumps':207.13,'TMM':105.97,'Motors':60.44,'Wear Protection':73.54,'Mining Supplies':135.02,'Laser Cutting':68.95,
-  /* awaiting the rand/hour recovery rate for these three - labour recovers at R0 until set */
-  'Consumables':0,'PPE':0,'Stock':0};
-
-function showJobCost(id){
-  var o=null;for(var i=0;i<orders.length;i++){if(orders[i].id===id){o=orders[i];break;}}
-  if(!o)return;
-
-  // Calculate actuals
-  var matSpent=spos.filter(function(p){return sameRef(p.job_ref,o.ref);}).reduce(function(s,p){return s+(+p.amount||0);},0);
-  var linkedJCs=jcs.filter(function(j){return sameRef(j.job_ref,o.ref);});
-  var totalHrs=linkedJCs.reduce(function(s,j){return s+(+j.actual_hrs||0);},0);
-  var buRate=BU_RATES[o.bu]||0;
-  var labSpent=Math.round(totalHrs*buRate);
-  var totalSpent=matSpent+labSpent;
-  var quoteVal=+o.order_val||0;
-  var matBudget=linkedJCs.reduce(function(s,j){return s+(+j.mat_budget||0);},0);
-  var labBudget=linkedJCs.reduce(function(s,j){return s+(+j.budget_hrs||0);},0)*buRate;
-  var totalBudget=matBudget+labBudget||quoteVal;
-
-  // Percentages
-  var matPct=matBudget>0?Math.round(matSpent/matBudget*100):0;
-  var labPct=labBudget>0?Math.round(labSpent/labBudget*100):0;
-  var totPct=totalBudget>0?Math.round(totalSpent/totalBudget*100):0;
-  var margin=quoteVal-totalSpent;
-  var marginPct=quoteVal>0?Math.round(margin/quoteVal*100):0;
-
-  function tl(pct){
-    if(pct>=95)return '<span style="background:#fff5f5;color:#9b1c1c;border:1px solid #fed7d7;padding:2px 8px;border-radius:20px;font-size:10px;font-weight:700">🔴 OVER BUDGET</span>';
-    if(pct>=75)return '<span style="background:#fffbeb;color:#92400e;border:1px solid #fcd34d;padding:2px 8px;border-radius:20px;font-size:10px;font-weight:700">🟡 WATCH</span>';
-    return '<span style="background:#f0fff4;color:#276749;border:1px solid #c6f6d5;padding:2px 8px;border-radius:20px;font-size:10px;font-weight:700">🟢 ON TRACK</span>';
-  }
-  function bar(pct){
-    var c=pct>=95?'#e53e3e':pct>=75?'#d69e2e':'#38a169';
-    var w=Math.min(pct,100);
-    return '<div style="background:#f0f2f5;border-radius:4px;height:8px;width:100%;margin-top:4px"><div style="background:'+c+';width:'+w+'%;height:8px;border-radius:4px;transition:width .3s"></div></div>';
-  }
-
-  openM('<div class="mtitle">Job Cost Dashboard — '+o.ref+'</div>'
-  +'<div style="background:#f4f6f9;border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:12px;display:flex;gap:20px;flex-wrap:wrap">'
-  +'<span><strong>Client:</strong> '+o.client+'</span>'
-  +'<span><strong>BU:</strong> '+o.bu+'</span>'
-  +'<span><strong>Quote Value:</strong> '+R(quoteVal)+'</span>'
-  +'<span><strong>Labour Rate:</strong> '+R(buRate)+'/hr</span>'
-  +'</div>'
-
-  // Materials row
-  +'<div style="border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:10px">'
-  +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">'
-  +'<span style="font-weight:600;font-size:13px">Materials</span>'+tl(matPct)+'</div>'
-  +'<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;font-size:12px;margin-bottom:6px">'
-  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Budget</div><div class="mono" style="font-size:15px;font-weight:600">'+R(matBudget)+'</div></div>'
-  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Actual Spent</div><div class="mono" style="font-size:15px;font-weight:600;color:'+(matPct>=95?'#c53030':matPct>=75?'#d97706':'#276749')+'">'+R(matSpent)+'</div></div>'
-  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">% Used</div><div class="mono" style="font-size:15px;font-weight:600">'+matPct+'%</div></div>'
-  +'</div>'+bar(matPct)+'</div>'
-
-  // Labour row
-  +'<div style="border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:10px">'
-  +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">'
-  +'<span style="font-weight:600;font-size:13px">Labour <span style="font-size:11px;color:#718096;font-weight:400">('+totalHrs+' hrs × '+R(buRate)+'/hr)</span></span>'+tl(labPct)+'</div>'
-  +'<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;font-size:12px;margin-bottom:6px">'
-  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Budget</div><div class="mono" style="font-size:15px;font-weight:600">'+R(labBudget)+'</div></div>'
-  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Actual Cost</div><div class="mono" style="font-size:15px;font-weight:600;color:'+(labPct>=95?'#c53030':labPct>=75?'#d97706':'#276749')+'">'+R(labSpent)+'</div></div>'
-  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">% Used</div><div class="mono" style="font-size:15px;font-weight:600">'+labPct+'%</div></div>'
-  +'</div>'+bar(labPct)+'</div>'
-
-  // Total & Margin
-  +'<div style="border:2px solid var(--navy);border-radius:8px;padding:14px;margin-bottom:10px;background:#f8fafc">'
-  +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">'
-  +'<span style="font-weight:700;font-size:13px;color:var(--navy)">Total Job Cost</span>'+tl(totPct)+'</div>'
-  +'<div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:10px;font-size:12px">'
-  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Total Spent</div><div class="mono" style="font-size:15px;font-weight:700">'+R(totalSpent)+'</div></div>'
-  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Quote Value</div><div class="mono" style="font-size:15px;font-weight:700">'+R(quoteVal)+'</div></div>'
-  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Gross Profit</div><div class="mono" style="font-size:15px;font-weight:700;color:'+(margin>=0?'#276749':'#c53030')+'">'+R(margin)+'</div></div>'
-  +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Margin</div><div class="mono" style="font-size:15px;font-weight:700;color:'+(marginPct>=15?'#276749':marginPct>=0?'#d97706':'#c53030')+'">'+marginPct+'%</div></div>'
-  +'</div></div>'
-
-  +'<div style="font-size:11px;color:#718096;margin-bottom:10px">📦 '+spos.filter(function(p){return sameRef(p.job_ref,o.ref);}).length+' supplier POs on Buyer Sheet &nbsp;|&nbsp; 🔧 '+linkedJCs.length+' job card'+(linkedJCs.length!==1?'s':'')+' linked</div>'
-  +'<div class="mfoot"><button class="btn" id="closeJobCost">Close</button>'+(o.status==='Completed'&&!o.invoiced?'<button class="btn btn-p" data-id="'+o.id+'" data-action="toFinance">&rarr; Move to Finance</button>':'')+'</div>');
-
-  document.getElementById('closeJobCost').addEventListener('click',closeM);
-}
-
-
-// ── LABOUR RATES ─────────────────────────────────────────────────────────────
 function rLRates(){
   /* whoever keeps the rates gets in, not only the full-access logins */
-  var canView=canAll()||canLabour();
-  if(!canView)return '<div class="empty">Access restricted — CEO, Finance and whoever keeps the labour rates.</div>';
-  return '<div class="kpis"><div class="kpi cn"><div class="kpi-l">Active employees</div><div class="kpi-v">'+lrates.filter(function(r){return r.active;}).length+'</div></div><div class="kpi cgo"><div class="kpi-l">Total employees</div><div class="kpi-v">'+lrates.length+'</div></div></div>'
-  +'<div class="card"><div class="card-hd"><h3>Employee labour rates</h3><div class="card-hd-r"><button class="btn btn-p btn-sm" id="addLRBtn">+ Add employee</button></div></div>'
-  +'<div class="tw"><table><thead><tr><th>Employee name</th><th>Trade / Role</th><th>Business unit</th><th>Team</th><th>Rate per hour (R)</th><th>Status</th><th>Actions</th></tr></thead><tbody>'
-  +lrates.map(function(r){var isCap=CAPTAINS.indexOf(r.emp_name)>=0;return '<tr><td style="font-weight:500">'+r.emp_name+(isCap?' <span style="background:#fffbeb;color:#92400e;border:1px solid #fcd34d;font-size:10px;font-weight:700;padding:1px 5px;border-radius:10px;margin-left:4px">CAPTAIN</span>':'')+'</td><td>'+r.trade+'</td><td><span class="badge b-bu">'+r.bu+'</span></td><td style="font-size:11px">'+(r.team?r.team:'<span style="color:#cbd5e0">—</span>')+'</td><td class="mono" style="font-weight:600">'+R2(+r.rate)+'</td><td><span class="badge '+(r.active?'b-done':'b-lost')+'">'+(r.active?'Active':'Inactive')+'</span></td><td style="white-space:nowrap"><button class="btn-g" data-id="'+r.id+'" data-action="editLR">&#9998;</button> <button class="btn-d" data-id="'+r.id+'" data-action="delLR">&#10005;</button></td></tr>';}).join('')
-  +(lrates.length===0?'<tr><td colspan="7" class="empty">No employees loaded yet — add employees to enable WI labour costing</td></tr>':'')
+  if(!canLRates())return '<div class="empty">Access restricted — CEO, Finance and whoever keeps the labour rates.</div>';
+  var none='<span style="color:#cbd5e0">—</span>';
+  var last=lrates.map(function(r){return String(r.updated_on||'');}).sort().pop();
+  return '<div class="kpis"><div class="kpi cn"><div class="kpi-l">Active employees</div><div class="kpi-v">'+lrates.filter(function(r){return r.active;}).length+'</div></div><div class="kpi cgo"><div class="kpi-l">Total employees</div><div class="kpi-v">'+lrates.length+'</div></div>'
+  +'<div class="kpi cb"><div class="kpi-l">Last updated</div><div class="kpi-v">'+(last?lrWhen(last):'—')+'</div></div></div>'
+  +'<div class="card"><div class="card-hd"><h3>Employee labour rates</h3><div class="card-hd-r">'
+  +'<button class="btn btn-sm" id="expLRBtn">Download list</button>'
+  +'<button class="btn btn-sm" id="impLRBtn">Import updated rates</button>'
+  +'<button class="btn btn-p btn-sm" id="addLRBtn">+ Add employee</button></div></div>'
+  +'<div class="tw"><table><thead><tr><th>Employee name</th><th>Trade / Role</th><th>Business unit</th><th>Team</th><th>Rate per hour (R)</th><th>Engaged</th><th>Added</th><th>Updated</th><th>Status</th><th>Actions</th></tr></thead><tbody>'
+  +lrates.map(function(r){
+    var isCap=CAPTAINS.indexOf(r.emp_name)>=0,up=lrAhead(r);
+    return '<tr><td style="font-weight:500">'+esc(r.emp_name)+(isCap?' <span style="background:#fffbeb;color:#92400e;border:1px solid #fcd34d;font-size:10px;font-weight:700;padding:1px 5px;border-radius:10px;margin-left:4px">CAPTAIN</span>':'')+(r.emp_code?'<div class="mono" style="font-weight:400;font-size:10px;color:var(--muted)">'+esc(r.emp_code)+'</div>':'')+'</td>'
+    +'<td>'+(r.trade?esc(r.trade):none)+'</td><td>'+(r.bu?'<span class="badge b-bu">'+esc(r.bu)+'</span>':none)+'</td>'
+    +'<td style="font-size:11px">'+(r.team?esc(r.team):none)+'</td>'
+    +'<td class="mono" style="font-weight:600">'+R2(+r.rate)+(up?'<div style="font-weight:400;font-size:10px;color:var(--amber)">'+R2(+up.rate)+' from '+fd(up.from)+'</div>':'')+'</td>'
+    +'<td class="mono">'+lrDay(r.engaged_on)+'</td><td class="mono">'+lrWhen(r.created_at)+'</td>'
+    +'<td class="mono"'+(r.updated_by?' title="By '+esc(r.updated_by)+'"':'')+'>'+lrWhen(r.updated_on)+'</td>'
+    +'<td><span class="badge '+(r.active?'b-done':'b-lost')+'">'+(r.active?'Active':'Inactive')+'</span></td><td style="white-space:nowrap"><button class="btn-g" data-id="'+r.id+'" data-action="editLR">&#9998;</button> <button class="btn-d" data-id="'+r.id+'" data-action="delLR">&#10005;</button></td></tr>';}).join('')
+  +(lrates.length===0?'<tr><td colspan="10" class="empty">No employees loaded yet — add employees to enable WI labour costing</td></tr>':'')
   +'</tbody></table></div></div>';
 }
 
 function oLR(id){
-  var r=id?(function(){for(var i=0;i<lrates.length;i++){if(lrates[i].id===id)return lrates[i];}return null;})():{};
+  var r=id?(function(){for(var i=0;i<lrates.length;i++){if(String(lrates[i].id)===String(id))return lrates[i];}return null;})():{};
   if(!r)r={};
+  var L=lrLog(r);
   openM('<div class="mtitle">'+(id?'Edit employee rate':'Add employee')+'</div>'
-  +'<div class="mfr"><label>Employee full name</label><input id="mLRn" value="'+(r.emp_name||'')+'"></div>'
+  +'<div class="f2"><div class="mfr"><label>Employee full name</label><input id="mLRn" value="'+esc(r.emp_name||'')+'"></div>'
+  +'<div class="mfr"><label>Payroll number</label><input id="mLRc" value="'+esc(r.emp_code||'')+'" placeholder="MM217"></div></div>'
   +'<div class="f2"><div class="mfr"><label>Trade / Role</label>'
-  +'<input id="mLRt" list="tradeList" value="'+(r.trade||'')+'" '
+  +'<input id="mLRt" list="tradeList" value="'+esc(r.trade||'')+'" '
   +'placeholder="Boilermaker, Welder, Fettler...">'
   +'<datalist id="tradeList">'+TRADES.map(function(t){
       return '<option value="'+t+'">';}).join('')+'</datalist>'
   +'<div style="font-size:10px;color:#8A94A0;margin-top:3px">The Production Report groups '
   +'people by this, so keep to the list where one fits.</div></div><div class="mfr"><label>Business unit</label>'+buS('mLRb',r.bu)+'</div></div>'
-  +'<div class="mfr"><label>Team (Fabrication only)</label><select id="mLRteam"><option value="">— No team —</option>'+CAPTAINS.map(function(c){return '<option value="'+c+'"'+(r.team===c?' selected':'')+'>'+c+'\u2019s team</option>';}).join('')+'</select></div>'
-  +'<div class="f2"><div class="mfr"><label>Rate per hour (R excl VAT)</label><input type="text" inputmode="decimal" id="mLRr" value="'+(r.rate||0)+'"></div><div class="mfr"><label>Status</label><select id="mLRs"><option value="true"'+(r.active!==false?' selected':'')+'>Active</option><option value="false"'+(r.active===false?' selected':'')+'>Inactive</option></select></div></div>'
+  +'<div class="f2"><div class="mfr"><label>Team (Fabrication only)</label><select id="mLRteam"><option value="">— No team —</option>'+CAPTAINS.map(function(c){return '<option value="'+c+'"'+(r.team===c?' selected':'')+'>'+c+'’s team</option>';}).join('')+'</select></div>'
+  +'<div class="mfr"><label>Engagement date</label><input type="date" id="mLRe" value="'+esc(String(r.engaged_on||'').slice(0,10))+'"></div></div>'
+  +'<div class="f2"><div class="mfr"><label>Rate per hour (R excl VAT)</label><input type="text" inputmode="decimal" id="mLRr" value="'+(r.rate||0)+'"></div>'
+  +(id?'<div class="mfr"><label>New rate applies from</label><input type="date" id="mLRf" value="'+td()+'"><div style="font-size:10px;color:#8A94A0;margin-top:3px">Only used if you change the rate. Work before this date keeps the old rate.</div></div>':'<div></div>')+'</div>'
+  +'<div class="mfr"><label>Status</label><select id="mLRs"><option value="true"'+(r.active!==false?' selected':'')+'>Active</option><option value="false"'+(r.active===false?' selected':'')+'>Inactive</option></select></div>'
+  +(id?'<div class="info-box"><div class="info-box-sub">Added '+lrWhen(r.created_at)+' &middot; Updated '+lrWhen(r.updated_on)+(r.updated_by?' by '+esc(r.updated_by):'')+'</div>'
+    +(L.length>1?'<div class="info-box-title" style="margin-top:7px">Rate history</div>'+L.slice().reverse().map(function(x){
+      return '<div class="info-box-sub"><b>'+R2(+x.rate)+'</b> '+(x.from?'from '+fd(x.from)+(x.by?', set by '+esc(x.by):''):'before that')+'</div>';}).join(''):'')+'</div>':'')
   +'<div class="mfoot"><button class="btn" id="cancelLR">Cancel</button><button class="btn btn-p" id="saveLR">'+(id?'Update employee':'Save employee')+'</button></div>');
   document.getElementById('cancelLR').addEventListener('click',closeM);
   document.getElementById('saveLR').addEventListener('click',function(){
     var n=gv('mLRn').trim();
     if(!n){toast('Please enter employee name','e');return;}
-    var b={emp_name:n,trade:gv('mLRt'),bu:gv('mLRb'),team:gv('mLRteam'),rate:gvn('mLRr'),active:gv('mLRs')==='true'};
+    var b={emp_name:n,trade:gv('mLRt'),bu:gv('mLRb'),team:gv('mLRteam'),rate:gvn('mLRr'),active:gv('mLRs')==='true',engaged_on:gv('mLRe')||null,emp_code:lrCode(gv('mLRc'))||null};
+    if(id&&b.rate!==(+r.rate||0)){
+      var from=gv('mLRf');
+      if(!from){toast('Say which date the new rate applies from','e');return;}
+      b.rate_log=lrAdd(r,b.rate,from);
+      b.rate=rateOn({rate_log:b.rate_log},td());
+    }
+    if(id){
+      var moved=!!b.rate_log||Object.keys(b).some(function(k){
+        if(k==='active')return b.active!==(r.active!==false);
+        return k!=='rate'&&String(b[k]||'')!==String(k==='engaged_on'?String(r[k]||'').slice(0,10):r[k]||'');});
+      if(!moved){closeM();toast('Nothing was changed');return;}
+      Object.assign(b,lrStamp());
+    }
     var p=id?dbPatch('labour_rates','id=eq.'+id,b):dbPost('labour_rates',b);
-    p.then(function(){closeM();return loadAll();}).then(function(){go('lrates');toast('Employee saved','s');}).catch(function(e){toast(e.message,'e');});
+    p.then(function(){
+      if(b.rate_log){var z=b.rate_log[b.rate_log.length-1];
+        logAudit('labour rate changed','labour',n,R2(+r.rate)+' → '+R2(+z.rate)+(z.from?' from '+fd(z.from):''));}
+      closeM();return loadAll();}).then(function(){go('lrates');toast('Employee saved','s');}).catch(function(e){toast(lrErr(e),'e');});
+  });
+}
+
+/* ── the list, out and back in ────────────────────────────────────────── */
+function lrExport(){
+  if(!canLRates())return;
+  xlx(lrates.map(function(r){return {c:r.emp_code||'',n:r.emp_name,t:r.trade||'',b:r.bu||'',m:r.team||'',r:+r.rate||0,
+      e:String(r.engaged_on||'').slice(0,10),s:r.active?'Active':'Inactive'};}),
+    [{k:'c',l:'Employee code',w:14},{k:'n',l:'Employee name',w:28},{k:'t',l:'Trade / Role',w:24},{k:'b',l:'Business unit',w:18},{k:'m',l:'Team',w:18},
+     {k:'r',l:'Rate per hour',w:14},{k:'e',l:'Engagement date',w:16},{k:'s',l:'Status',w:10}],
+    'MM_Labour_Rates_'+td()+'.xlsx','Labour rates');
+}
+/* the payroll writes MM 074 and MM217; they are kept one way */
+function lrCode(c){return String(c==null?'':c).toUpperCase().replace(/[^A-Z0-9]/g,'');}
+function lrKey(n){
+  return String(n||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
+    .replace(/[^a-z0-9]+/g,' ').trim();
+}
+/* "Dikgwatlhe Charles" and "Charles Dikgwatlhe" are one person */
+function lrWords(n){return lrKey(n).split(' ').sort().join(' ');}
+function lrDist(a,b){
+  var p=[],i,j;for(j=0;j<=b.length;j++)p[j]=j;
+  for(i=1;i<=a.length;i++){var q=[i];
+    for(j=1;j<=b.length;j++)q[j]=Math.min(q[j-1]+1,p[j]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=q;}
+  return p[b.length];
+}
+/* close enough to ask about, never close enough to assume */
+function lrLike(a,b){
+  var x=lrWords(a),y=lrWords(b);
+  if(!x||!y)return false;
+  if(lrDist(x,y)<=2)return true;
+  var A=lrKey(a).split(' '),B=lrKey(b).split(' ');
+  if(A.length<2||B.length<2)return false;
+  var small=A.length<=B.length?A:B,big=small===A?B:A;
+  if(small.filter(function(w){return w.length>1&&big.indexOf(w)>=0;}).length>=2)return true;
+  /* an initial and a surname */
+  return A.some(function(s){return s.length>2&&B.indexOf(s)>=0
+    &&A.some(function(f){return f!==s&&B.some(function(g){
+      return g!==s&&(f.length===1||g.length===1)&&f[0]===g[0];});});});
+}
+/* dates as South Africa writes them: day first. Excel's own dates arrive as
+   a count of days, which has no order to get wrong. */
+function lrDate(v,d1904){
+  if(v===null||v===undefined||v==='')return null;
+  var ok=function(y,m,d){
+    y=+y;m=+m;d=+d;if(y<100)y+=y>60?1900:2000;
+    var t=new Date(Date.UTC(y,m-1,d));
+    return (y>=1940&&y<=2100&&t.getUTCMonth()===m-1&&t.getUTCDate()===d)?t.toISOString().slice(0,10):false;};
+  if(typeof v==='number'){
+    if(v<14000||v>80000)return false;
+    return new Date(Date.UTC(1899,11,30)+Math.floor(v+(d1904?1462:0))*86400000).toISOString().slice(0,10);
+  }
+  var t=String(v).trim(),m;
+  if((m=/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/.exec(t)))return ok(m[1],m[2],m[3]);
+  if((m=/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4}|\d{2})$/.exec(t)))return ok(m[3],m[2],m[1]);
+  if((m=/^(\d{1,2})[-\s]+([a-z]{3})[a-z]*[-\s,]+(\d{4}|\d{2})$/i.exec(t))){
+    var k='janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(m[2].toLowerCase());
+    if(k>=0&&k%3===0)return ok(m[3],k/3+1,m[1]);}
+  return false;
+}
+function lrCols(row){
+  var H=row.map(function(x){return String(x==null?'':x).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();});
+  var f=function(re,not){for(var i=0;i<H.length;i++)if(H[i]&&re.test(H[i])&&!(not&&not.test(H[i])))return i;return -1;};
+  var bad=/overtime|\bot\b|double|sunday|old|previous|month|week|daily|per day|date|increase|percent/;
+  var c={sur:f(/^(surname|last name|family name)$/),
+    name:f(/^((employee|emp|staff|worker|full) )*(full )?names?( (and )?surname)?$|^employee$/)};
+  c.first=c.sur>=0?f(/^(first|fore|given|known)? ?(names?|as)$|^initials?$/):-1;
+  if(c.sur>=0&&c.first>=0)c.name=-1;
+  c.rate=f(/new.*rate|rate.*new/,bad);
+  if(c.rate<0)c.rate=f(/rate.*(hour|hr)|(hour|hr).*(rate|wage)/,new RegExp(bad.source+'|current'));
+  if(c.rate<0)c.rate=f(/\brate\b|hourly/,new RegExp(bad.source+'|current'));
+  if(c.rate<0)c.rate=f(/\brate\b/,bad);
+  c.eng=f(/engage|start date|date started|joined|join date|date of join|employment date|date employed|date of employment|appoint|hire|commence/);
+  c.trade=f(/trade|\brole\b|occupation|job title|designation|position/);
+  c.bu=f(/business unit|^bu$|department|^dept|division/);
+  c.team=f(/^team|captain/);
+  c.code=f(/^(employee|emp|staff|clock|payroll) (code|no|number)$/);
+  c.stat=f(/^status$|^active$|employee status/);
+  c.ok=(c.name>=0||(c.sur>=0&&c.first>=0))&&(c.rate>=0||c.eng>=0);
+  return c;
+}
+/* the first sheet with a name column and a rate or engagement column */
+function lrRead(wb){
+  var d1904=!!(wb.Workbook&&wb.Workbook.WBProps&&wb.Workbook.WBProps.date1904);
+  for(var s=0;s<wb.SheetNames.length;s++){
+    var A=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[s]],{header:1,defval:'',raw:true});
+    for(var h=0;h<Math.min(20,A.length);h++){
+      var c=lrCols(A[h]);if(!c.ok)continue;
+      var out=[];
+      for(var i=h+1;i<A.length;i++){
+        var a=A[i],g=function(k){return c[k]>=0&&a[c[k]]!=null?a[c[k]]:'';},txt=function(k){return String(g(k)).replace(/\s+/g,' ').trim();};
+        var n=c.name>=0?txt('name'):(txt('first')+' '+txt('sur')).trim();
+        if(!/[a-z]/i.test(n)||/^(sub ?)?(grand )?totals?\b/i.test(n))continue;
+        var st=txt('stat').toLowerCase(),rt=num(g('rate')),ed=lrDate(g('eng'),d1904);
+        var bt=lrKey(txt('bu')),bu='',tm=lrKey(txt('team')),team='';
+        BUS.forEach(function(b){if(lrKey(b)===bt||(bt==='laser'&&b==='Laser Cutting')||(bt==='wear'&&b==='Wear Protection'))bu=b;});
+        CAPTAINS.forEach(function(x){if(tm&&(lrKey(x)===tm||tm.indexOf(lrKey(x))===0))team=x;});
+        out.push({line:i+1,name:n,alts:[n],code:lrCode(g('code')),rate:rt>0?Math.round(rt*100)/100:null,
+          rateBad:c.rate>=0&&String(g('rate')).trim()!==''&&!(rt>0),
+          engaged:ed||null,dateBad:ed===false?String(g('eng')):'',
+          trade:txt('trade'),bu:bu,buBad:bt&&!bu?txt('bu'):'',team:team,
+          active:!st?null:/^(inactive|no|n|false|0|terminated|resigned|dismissed|left|retrenched|deceased)/.test(st)?false
+            :/^(active|yes|y|true|1|employed|current|permanent|contract)/.test(st)?true:null});
+      }
+      return {sheet:wb.SheetNames[s],rows:out,hasRate:c.rate>=0};
+    }
+  }
+  return null;
+}
+/* What the list would do, without doing any of it. pick holds the answer
+   given for a name that is nearly, but not quite, one already here. */
+function lrPlan(rows,from,pick,o){
+  o=o||{};
+  var same=function(r,x){return x.alts.some(function(a){return lrWords(a)===lrWords(r.emp_name);});};
+  var near=function(r,x){
+    if(x.alts.some(function(a){return lrLike(r.emp_name,a);}))return true;
+    if(!x.sur)return false;
+    var R=lrKey(r.emp_name),S=lrKey(x.sur),R1=R.split(' ')[0],RS=R.split(' ').slice(1).join(' ');
+    if(RS===S)return true;                 /* same surname, another first name */
+    return RS.length>5&&S.length>5&&RS.slice(0,4)===S.slice(0,4)
+      &&x.alts.some(function(a){var f=lrKey(a).split(' ')[0];return f.length>3&&R1.length>3&&lrDist(f,R1)<=1;});};
+  var seen={},used={},items=[];
+  rows.forEach(function(x){var k=x.code||lrWords(x.name);(seen[k]=seen[k]||[]).push(x);});
+  rows.forEach(function(x){
+    var k=x.code||lrWords(x.name),it={x:x,kind:'',ch:[],warn:[],body:{}};items.push(it);
+    if(seen[k].length>1){
+      if(seen[k][0]!==x){it.kind='skip';return;}
+      if(seen[k].some(function(y){return y.rate!==x.rate||y.engaged!==x.engaged;})){
+        it.kind='bad';it.why='On the list '+seen[k].length+' times with different details';
+        lrates.forEach(function(r){if(same(r,x)||(x.code&&lrCode(r.emp_code)===x.code))used[r.id]=1;});return;}
+    }
+    /* the payroll number settles it; before one is on file, the name does */
+    var hit=x.code?lrates.filter(function(r){return lrCode(r.emp_code)===x.code;}):[];
+    if(!hit.length)hit=lrates.filter(function(r){
+      return same(r,x)&&!(x.code&&r.emp_code&&lrCode(r.emp_code)!==x.code);});
+    if(hit.length>1){it.kind='bad';it.why='In the register '+hit.length+' times. Remove the duplicate first';
+      hit.forEach(function(r){used[r.id]=1;});return;}
+    if(hit.length){it.r=hit[0];used[hit[0].id]=1;}
+  });
+  items.forEach(function(it){
+    var x=it.x;if(it.kind||it.r)return;
+    if(x.left&&!lrates.some(function(r){return !used[r.id]&&near(r,x);})){it.kind='left';return;}
+    it.like=lrates.filter(function(r){return !used[r.id]&&near(r,x);});
+    if(it.like.length){
+      var p=pick[x.line];
+      if(!p){it.kind='ask';return;}
+      if(p!=='new')it.like.forEach(function(r){if(String(r.id)===p)it.r=r;});
+    }
+  });
+  /* two lines cannot both be the same person */
+  var by={};items.forEach(function(it){if(it.r)(by[it.r.id]=by[it.r.id]||[]).push(it);});
+  Object.keys(by).forEach(function(id){used[id]=1;
+    if(by[id].length>1)by[id].forEach(function(it){it.kind='bad';it.why='Two lines point to '+it.r.emp_name;});});
+  items.forEach(function(it){
+    if(it.kind)return;
+    var x=it.x,r=it.r,b=it.body;
+    if(!r&&x.left){it.kind='left';return;}
+    if(!r&&x.office&&!o.office&&x.rate){it.kind='office';return;}
+    if(x.rate>1000){it.kind='bad';it.why='Too high for an hourly rate. It looks like a weekly or monthly figure';return;}
+    if(x.dateBad)it.warn.push('Engagement date “'+x.dateBad+'” could not be read');
+    if(x.buBad)it.warn.push('Business unit “'+x.buBad+'” is not one of ours'+(r?', so it was left as it is':''));
+    if(x.rateBad)it.warn.push('Rate could not be read');
+    if(x.rate>500)it.warn.push('High for an hourly rate. Is it monthly or weekly?');
+    if(!r){
+      if(!x.rate){it.kind='bad';it.why=o.pay?'No hourly rate on the payroll':'New person with no hourly rate';return;}
+      it.kind='new';
+      it.body={emp_name:x.name,trade:x.trade,bu:x.bu,team:x.team,rate:x.rate,active:x.active!==false,
+        engaged_on:x.engaged,emp_code:x.code||null,rate_log:[{rate:x.rate,from:null}]};
+      if(!x.bu)it.warn.push('No business unit. Set it afterwards');
+      return;
+    }
+    if(x.rate&&!x.left){
+      var was=rateOn(r,from),later=lrLog(r).some(function(z){return z.from&&z.from>from&&(+z.rate)!==x.rate;});
+      if(was!==x.rate||later){
+        b.rate_log=lrAdd(r,x.rate,from);b.rate=rateOn({rate_log:b.rate_log},td());
+        it.ch.push('rate');it.was=was;
+        var pc=was>0?(x.rate-was)/was*100:0;it.pc=pc;
+        if(pc>=25)it.warn.push('Up '+Math.round(pc)+'%');
+        if(pc<0)it.warn.push('Down '+Math.abs(Math.round(pc*10)/10)+'%');
+      }
+    }
+    var set=function(k,v,l){
+      var old=k==='engaged_on'?String(r[k]||'').slice(0,10):String(r[k]||'');
+      if(v&&lrKey(v)!==lrKey(old)){b[k]=v;it.ch.push(l+' '+(old?(k==='engaged_on'?fd(old):old):'—')+' → '+(k==='engaged_on'?fd(v):v));}};
+    set('engaged_on',x.engaged,'Engaged');set('team',x.team,'Team');
+    /* the payroll's occupation and department are not the platform's trade
+       and business unit: reports group on ours, so a filled one stands
+       unless it is asked for */
+    [['trade',x.trade,'Trade'],['bu',x.bu,'BU']].forEach(function(z){
+      if(o.pay&&!o.trade&&String(r[z[0]]||'').trim()){
+        if(z[1]&&lrKey(z[1])!==lrKey(r[z[0]]))it.differs=true;return;}
+      set(z[0],z[1],z[2]);});
+    if(x.code&&lrCode(r.emp_code)!==x.code){b.emp_code=x.code;it.ch.push('Payroll number '+x.code);}
+    if(x.active!==null&&x.active!==(r.active!==false)){b.active=x.active;it.ch.push(x.active?'Made active':'Made inactive'+(x.left?', left '+fd(x.left):''));}
+    else if(r.active===false&&x.active!==false)it.warn.push('Still marked inactive here');
+    it.kind=it.ch.length?'upd':'same';
+  });
+  return {items:items,gone:lrates.filter(function(r){return r.active!==false&&!used[r.id]
+    &&!items.some(function(it){return it.kind==='ask'&&it.like.indexOf(r)>=0;});})};
+}
+function lrPick(){
+  if(!canLRates())return;
+  var i=document.createElement('input');i.type='file';i.accept='.pdf,.xlsx,.xls,.csv';i.id='lrFile';
+  i.style.display='none';document.body.appendChild(i);
+  i.addEventListener('change',function(){
+    var f=i.files[0];i.remove();if(!f)return;
+    var pdf=/\.pdf$/i.test(f.name),rd=new FileReader();
+    if(typeof (pdf?window.pdfjsLib:window.XLSX)==='undefined'){
+      toast('The file reader has not loaded. Refresh the page and try again','e');return;}
+    rd.onload=function(e){
+      if(pdf){
+        toast('Reading '+f.name+'…');
+        lrPayroll(e.target.result).then(function(d){
+          if(!d.rows.length){
+            openM('<div class="mtitle">This is not a payroll report the platform knows</div><p style="font-size:12px;line-height:1.7">Print the <b>Employee Details</b> report from the payroll, one employee to a page, and save it as a PDF. A scanned copy cannot be read.</p>'
+              +'<div class="mfoot"><button class="btn btn-p" onclick="closeM()">Close</button></div>');return;}
+          lrPreview(f.name,d,{from:td(),pick:{},off:false,office:false,trade:false});
+        }).catch(function(x){toast('Could not read '+f.name+': '+((x&&x.message)||x),'e');});
+        return;
+      }
+      var d=null;
+      /* raw: a CSV date stays as typed instead of being read the American way */
+      try{d=lrRead(XLSX.read(new Uint8Array(e.target.result),{type:'array',raw:true}));}
+      catch(x){toast('Could not read '+f.name+': '+(x.message||x),'e');return;}
+      if(!d){
+        openM('<div class="mtitle">No labour list found in '+esc(f.name)+'</div><p style="font-size:12px;line-height:1.7">The file needs a heading row with an <b>Employee name</b> column and a <b>Rate per hour</b> or <b>Engagement date</b> column. Use <b>Download list</b> for a file laid out the right way.</p>'
+          +'<div class="mfoot"><button class="btn btn-p" onclick="closeM()">Close</button></div>');return;}
+      if(!d.rows.length){toast('There are no employees on that list','e');return;}
+      lrPreview(f.name,d,{from:td(),pick:{},off:false});
+    };
+    rd.readAsArrayBuffer(f);
+  });
+  i.click();
+}
+function lrPreview(file,d,st){
+  var P=lrPlan(d.rows,st.from,st.pick,{pay:d.pay,office:st.office,trade:st.trade}),of=function(k){return P.items.filter(function(i){return i.kind===k;});};
+  var upd=of('upd'),neu=of('new'),ask=of('ask'),bad=of('bad'),same=of('same'),desk=P.items.filter(function(i){return i.x.office&&!i.r&&(i.kind==='office'||i.kind==='new');}),left=of('left'),dif=P.items.filter(function(i){return i.differs;}).length,off=st.off?P.gone:[];
+  var tile=function(l,v,c,sub){return '<div class="kpi '+c+'"><div class="kpi-l">'+l+'</div><div class="kpi-v">'+v+'</div>'+(sub?'<div class="kpi-s">'+sub+'</div>':'')+'</div>';};
+  var W=function(it){return it.warn.map(function(w){return '<div style="color:var(--amber);font-size:11px;white-space:normal">'+esc(w)+'</div>';}).join('');};
+  var line=function(it){
+    var x=it.x,tag={upd:['b-open','Update'],'new':['b-done','New'],ask:['b-prog','Your call'],bad:['b-lost','Skipped']}[it.kind],what='';
+    if(it.kind==='ask')what='<select class="lrAsk" data-l="'+x.line+'" style="font:inherit;font-size:12px;padding:5px;border:1px solid var(--amber);border-radius:6px"><option value="">Is this somebody already here?</option>'
+      +it.like.map(function(r){return '<option value="'+esc(r.id)+'">Yes, '+esc(r.emp_name)+'</option>';}).join('')+'<option value="new">No, add as new</option></select>'
+      +(x.full?'<div style="font-size:11px;color:var(--muted);white-space:normal">Payroll: '+esc([x.full,x.code,x.trade,x.dept,x.engaged?'engaged '+fd(x.engaged):''].filter(Boolean).join(' · '))+'</div>':'');
+    else if(it.kind==='bad')what='<span style="color:var(--red)">'+esc(it.why)+'</span>';
+    else what=it.ch.filter(function(c){return c!=='rate';}).map(esc).join('<br>')
+      +(it.kind==='new'?[x.trade,x.bu,x.engaged?'engaged '+fd(x.engaged):''].filter(Boolean).map(esc).join(' · '):'');
+    var asked=it.like&&it.like.length&&it.kind!=='ask'?' <button class="btn-g lrUndo" data-l="'+x.line+'" style="font-size:11px" title="Choose again">change</button>':'';
+    return '<tr><td><span class="badge '+tag[0]+'">'+tag[1]+'</span></td><td style="font-weight:500">'+esc(it.r?it.r.emp_name:x.name)
+      +(it.r&&lrKey(it.r.emp_name)!==lrKey(x.name)?'<div style="font-weight:400;font-size:10px;color:var(--muted)">listed as '+esc(x.name)+'</div>':'')+asked+'</td>'
+      +'<td class="mono">'+(it.ch.indexOf('rate')>=0?R2(it.was)+' → <b>'+R2(x.rate)+'</b>':x.rate?R2(x.rate):'—')+'</td>'
+      +'<td style="white-space:normal">'+what+W(it)+'</td></tr>';};
+  var show=ask.concat(bad,upd.filter(function(i){return i.warn.length;}),neu,upd.filter(function(i){return !i.warn.length;}));
+  var quiet=same.filter(function(i){return i.warn.length;});
+  var n=upd.length+neu.length+off.length,past=st.from<td(),ahead=st.from>td();
+  openM('<div class="mtitle">Import updated rates</div>'
+   +'<p style="font-size:12px;color:var(--muted);margin-bottom:11px">'+esc(file)+' · '+(d.pay?d.rows.length+' employees'+(d.period?', period ending '+fd(d.period):''):'sheet '+esc(d.sheet)+' · '+d.rows.length+' lines')+'. Nothing is saved until you press Update.'
+   +(d.pay?' ID, bank, tax and contact details in the report are not read.':'')+'</p>'
+   +'<div class="kpis">'+tile('To update',upd.length,'cb')+tile('New people',neu.length,'cg')+tile('No change',same.length,'cn')
+   +tile('Your call',ask.length,'ca')+tile('Skipped',bad.length,'cr')+'</div>'
+   +'<div class="f2"><div class="mfr"><label>New rates apply from</label><input type="date" id="lrFrom" value="'+esc(st.from)+'">'
+   +'<div style="font-size:11px;color:'+(past?'var(--amber)':'var(--muted)')+';margin-top:4px">'
+   +(past?'Hours worked from this date will be re-costed at the new rates.':ahead?'The old rates carry on until this date.':'Work before today keeps its old rate.')+'</div></div>'
+   +'<div class="mfr"><label>Not on this list: '+P.gone.length+' active '+(P.gone.length===1?'person':'people')+'</label>'
+   +(P.gone.length?'<label style="display:flex;gap:7px;align-items:center;text-transform:none;letter-spacing:0;font-size:12px;font-weight:500;color:var(--text);cursor:pointer"><input type="checkbox" id="lrOff"'+(st.off?' checked':'')+'> Mark them inactive</label>'
+     +'<div style="font-size:11px;color:var(--muted);max-height:52px;overflow:auto">'+P.gone.map(function(r){return esc(r.emp_name);}).join(', ')+'</div>':'<div style="font-size:12px">Everybody active is on it.</div>')+'</div></div>'
+   +(d.pay?'<div class="mfr" style="font-size:12px;line-height:1.6">'
+     +(desk.length?'<label style="display:flex;gap:7px;align-items:flex-start;text-transform:none;letter-spacing:0;font-size:12px;font-weight:500;color:var(--text);cursor:pointer"><input type="checkbox" id="lrDesk"'+(st.office?' checked':'')+' style="margin-top:2px"><span>Also add '+desk.length+' office and management '+(desk.length===1?'person':'people')+' who '+(desk.length===1?'is':'are')+' not in the register: '+desk.map(function(i){return esc(i.x.name);}).join(', ')+'</span></label>':'')
+     +(dif||st.trade?'<label style="display:flex;gap:7px;align-items:flex-start;text-transform:none;letter-spacing:0;font-size:12px;font-weight:500;color:var(--text);cursor:pointer"><input type="checkbox" id="lrTrade"'+(st.trade?' checked':'')+' style="margin-top:2px"><span>Replace trade and business unit with the payroll’s'+(dif?' ('+dif+' differ)':'')+'</span></label>':'')
+     +(left.length?'<div style="color:var(--muted)">Left the company and not in the register, so not added: '+left.map(function(i){return esc(i.x.name)+' ('+fd(i.x.left)+')';}).join(', ')+'</div>':'')+'</div>':'')
+   +'<div class="tw" style="max-height:min(340px,34vh)"><table style="min-width:640px"><thead><tr><th></th><th>Employee</th><th>Rate per hour</th><th>What changes</th></tr></thead><tbody>'
+   +(show.map(line).join('')||'<tr><td colspan="4" class="empty">Everybody on this list is already up to date.</td></tr>')+'</tbody></table></div>'
+   +(quiet.length?'<div style="font-size:11px;color:var(--muted);margin-top:8px">No change, but worth a look: '+quiet.map(function(i){return esc(i.r.emp_name)+' ('+i.warn.map(function(w){return esc(w.toLowerCase());}).join('; ')+')';}).join(', ')+'</div>':'')
+   +'<div class="mfoot">'+(ask.length?'<span style="font-size:12px;color:var(--amber);margin-right:auto;align-self:center">Answer the '+ask.length+' marked “Your call” first</span>':'')
+   +'<button class="btn" id="lrNo">Cancel</button><button class="btn btn-p" id="lrGo"'+(ask.length||!n||!st.from?' disabled style="opacity:.45;cursor:not-allowed"':'')+'>'
+   +(n?'Update '+n+' '+(n===1?'person':'people'):'Nothing to update')+'</button></div>',true);
+  var on=function(sel,ev,fn){Array.prototype.forEach.call(document.querySelectorAll(sel),function(e){e.addEventListener(ev,function(){fn(e);});});};
+  var again=function(){var t=document.querySelector('#mov .tw'),y=t?t.scrollTop:0;lrPreview(file,d,st);t=document.querySelector('#mov .tw');if(t)t.scrollTop=y;};
+  on('#lrNo','click',closeM);
+  on('#lrFrom','change',function(e){st.from=e.value;again();});
+  on('#lrOff','change',function(e){st.off=e.checked;again();});
+  on('#lrDesk','change',function(e){st.office=e.checked;again();});
+  on('#lrTrade','change',function(e){st.trade=e.checked;again();});
+  on('.lrAsk','change',function(e){st.pick[e.getAttribute('data-l')]=e.value;again();});
+  on('.lrUndo','click',function(e){delete st.pick[e.getAttribute('data-l')];again();});
+  on('#lrGo','click',function(b){
+    b.disabled=true;b.textContent='Updating…';
+    lrApply(file,st.from,upd,neu,off);});
+}
+function lrApply(file,from,upd,neu,off){
+  var by=lrStamp(),done=0;
+  var jobs=upd.map(function(it){return {id:it.r.id,n:it.r.emp_name,b:Object.assign({},it.body,by)};})
+    .concat(off.map(function(r){return {id:r.id,n:r.emp_name,b:Object.assign({active:false},by)};}));
+  var p=Promise.resolve();
+  for(var i=0;i<jobs.length;i+=8)(function(part){
+    p=p.then(function(){return Promise.all(part.map(function(j){
+      return dbPatch('labour_rates','id=eq.'+j.id,j.b).then(function(r){
+        if(!r||!r.length)throw new Error(j.n+' is no longer in the register');done++;});}));});
+  })(jobs.slice(i,i+8));
+  p.then(function(){return neu.length?dbPost('labour_rates',neu.map(function(it){return it.body;})):null;})
+   .then(function(){
+     logAudit('imported labour rates','labour',file,upd.length+' updated, '+neu.length+' added, '+off.length+' made inactive. Rates from '+fd(from)+'. '
+       +upd.filter(function(i){return i.ch.indexOf('rate')>=0;}).map(function(i){return i.r.emp_name+' '+i.was+'→'+i.x.rate;}).join('; '));
+     closeM();return loadAll();})
+   .then(function(){go('lrates');toast(upd.length+' updated, '+neu.length+' added'+(off.length?', '+off.length+' made inactive':''),'s');})
+   .catch(function(e){
+     closeM();
+     loadAll().then(function(){go('lrates');
+       toast((done?done+' saved before it stopped. Import the same list again to finish. ':'Nothing was saved. ')+lrErr(e),'e');});});
+}
+
+/* ── the payroll's Employee Details report ──────────────────────────────
+   One employee to a page: labels in two columns, each with its value to the
+   right on the same line. It is read by position, because the order of the
+   text in the file is not the order on the page.
+
+   The report also carries ID, bank and tax numbers and home addresses. Only
+   the fields named below are ever looked up. The file is opened in this
+   browser and is not uploaded or kept. */
+function lrProper(t){
+  var small={van:1,von:1,der:1,den:1,de:1,du:1,le:1,and:1,of:1},keep={HOD:1,HR:1,QC:1,TMM:1,CNC:1};
+  return String(t||'').replace(/\s+/g,' ').trim().split(' ').map(function(w,i){
+    if(keep[w.toUpperCase()])return w.toUpperCase();
+    var l=w.toLowerCase();
+    if(i&&small[l])return l;
+    return l.replace(/(^|[-'\/])([a-zà-ÿ])/g,function(m,a,b){return a+b.toUpperCase();});}).join(' ');
+}
+/* the payroll's spellings, put the way the platform writes them */
+function lrTrade(t){
+  var s=lrProper(t);
+  s=s.replace(/^Semi?[- ]Skilled/i,'Semi Skilled').replace(/\bAssisstant\b/i,'Assistant').replace(/\bLazer\b/i,'Laser')
+    .replace(/^Draught?s?man$/i,'Draughtsman').replace(/^Rubberliner$/i,'Rubber Liner').replace(/\bMechnanic\b/i,'Mechanic')
+    .replace(/^Sandblast Assistant$/i,'Sandblaster Assistant');
+  return s;
+}
+function lrSagePage(items,no){
+  var I=items.map(function(i){return {t:String(i.str||'').trim(),x:i.transform[4],y:i.transform[5],w:i.width||0};}).filter(function(i){return i.t;});
+  var at=function(label){return I.filter(function(i){return i.t===label;})[0]||null;};
+  if(!at('Employee name')||!at('Rate per hour'))return null;
+  var val=function(label,slack){
+    var L=at(label);if(!L)return '';
+    var end=L.x<290?295:9999;                       /* the left column stops where the right starts */
+    return I.filter(function(i){return i!==L&&i.x>L.x+L.w-1&&i.x<end&&Math.abs(i.y-L.y)<=(slack||2);})
+      .sort(function(a,b){return Math.abs(a.y-b.y)>1?b.y-a.y:a.x-b.x;}).map(function(i){return i.t;}).join(' ').replace(/\s+/g,' ').trim();};
+  /* "MR JJ VAN TONDER": title, initials, surname. "MR LEKGETHA" has no initials. */
+  var full=val('Employee name'),N=full.split(' ');
+  if(N.length>1&&/^(mr|mrs|ms|me|miss|dr|prof|mnr|mev|mej)\.?$/i.test(N[0]))N.shift();
+  if(N.length>1)N.shift();
+  var sur=lrProper('x '+N.join(' ')).slice(2);
+  var first=val('Full names').split(' ').filter(Boolean),known=val('Known as');
+  if(!known)known=first[0]||'';
+  if(!sur||!known)return {line:no,failed:true};
+  var alts=[known].concat(first).concat(first.length>1?[first.join(' ')]:[]).map(function(f){return lrProper(f+' '+sur);});
+  alts=alts.filter(function(a,i){return alts.indexOf(a)===i;});
+  var dept=val('Department Description'),k=lrKey(dept),bu='',trade=lrTrade(val('Occupation',7));
+  BUS.forEach(function(b){if(lrKey(b)===k)bu=b;});
+  if(/^laser/.test(k))bu='Laser Cutting';
+  if(trade==='Draughtsman')bu='Draughting';
+  var end=lrDate(val('End date')),st=val('Employee status'),gone=/terminat|resign|retrench|dismiss|deceas|suspend/i.test(st)||(end&&end<=td());
+  var rate=num(val('Rate per hour')),ed=lrDate(val('Date Engaged'));
+  return {line:no,name:alts[0],alts:alts,sur:sur,full:lrProper(first.join(' '))+' '+sur,code:lrCode(val('Employee code')),
+    rate:rate>0?Math.round(rate*100)/100:null,rateBad:false,engaged:ed||null,dateBad:ed===false?val('Date Engaged'):'',
+    trade:trade,bu:bu,buBad:'',dept:dept,team:'',active:!gone,left:gone?(end||td()):'',
+    office:k==='corporate'||/\bhod\b|manager|\bsales\b|clerk|^hr$/i.test(trade)};
+}
+function lrPayroll(buf){
+  try{pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';}catch(e){}
+  return pdfjsLib.getDocument({data:new Uint8Array(buf)}).promise.then(function(doc){
+    var out={pay:true,rows:[],period:'',pages:doc.numPages},p=Promise.resolve(),bad=[];
+    for(var n=1;n<=doc.numPages;n++)(function(no){
+      p=p.then(function(){return doc.getPage(no);}).then(function(pg){return pg.getTextContent();}).then(function(c){
+        if(!out.period){var m=/period ending (\d{4})\/(\d{2})\/(\d{2})/.exec(c.items.map(function(i){return i.str;}).join(' '));
+          if(m)out.period=m[1]+'-'+m[2]+'-'+m[3];}
+        var r=lrSagePage(c.items,no);
+        if(r&&r.failed)bad.push(no);else if(r)out.rows.push(r);});
+    })(n);
+    return p.then(function(){
+      if(doc.destroy)doc.destroy();
+      if(bad.length)throw new Error('the name on page '+bad.join(', ')+' could not be read');
+      return out;});
   });
 }
 
@@ -9924,11 +10147,24 @@ function loadLday(){
 }
 
 /* what an employee is on an hour, off the Labour Rates tab */
-function empRate(name){
+function empRow(name){
   var k=String(name||'').trim().toLowerCase();
   for(var i=0;i<lrates.length;i++)
-    if(String(lrates[i].emp_name||'').trim().toLowerCase()===k)return num(lrates[i].rate);
-  return 0;
+    if(String(lrates[i].emp_name||'').trim().toLowerCase()===k)return lrates[i];
+  return null;
+}
+/* on a given day; today if no day is given */
+function empRate(name,date){
+  var r=empRow(name);
+  return r?rateOn(r,date||td()):0;
+}
+/* A booked day keeps the rate it was saved with, unless a dated rate change
+   on Labour Rates covers that day. Otherwise days booked between the date a
+   new rate starts and the date it is captured would stay on the old one. */
+function ldayRate(name,date,saved){
+  var r=empRow(name);
+  if(r&&lrLog(r).some(function(x){return x.from&&x.from<=date;}))return rateOn(r,date);
+  return num(saved)||(r?rateOn(r,date):0);
 }
 function empBU(name){
   var k=String(name||'').trim().toLowerCase();
@@ -9947,7 +10183,7 @@ function ldayRows(){
       bu:r.bu||empBU(r.emp_name)||'',
       job_ref:String(r.job_ref||'').trim(),
       hours:num(r.hours),kg:num(r.kg),
-      rate:num(r.rate)||empRate(r.emp_name),
+      rate:ldayRate(r.emp_name,d,r.rate),
       note:r.note||'',split:false};
   }).filter(function(r){return /^\d{4}-\d{2}-\d{2}$/.test(r.date);});
 }
@@ -10071,7 +10307,7 @@ function labourRowsRaw(){
   }).map(function(r){
     return {src:'wi',id:null,date:r.date,emp:r.emp,trade:r.trade,team:r.team,
       bu:r.bu,job_ref:r.job_ref||'',hours:r.hours,kg:r.kg,
-      rate:empRate(r.emp),note:'',split:r.split};
+      rate:empRate(r.emp,r.date),note:'',split:r.split};
   });
   return rows.concat(legacy);
 }
@@ -10170,11 +10406,11 @@ function openDayBook(d,bu){
     if(fdDow(prev)===0)prev=fdAdd(prev,-1);
     have=ldayRows().filter(function(r){return r.date===prev;})
       .map(function(r){return {emp:r.emp,job_ref:r.job_ref,hours:0,kg:0,
-        rate:r.rate,bu:r.bu,id:null};});
+        rate:empRate(r.emp,ldayDate),bu:r.bu,id:null};});
   }
   ldayDraft=have.map(function(r){
     return {id:r.id||null,emp:r.emp,job_ref:r.job_ref||'',
-      hours:r.hours||0,kg:r.kg||0,rate:r.rate||empRate(r.emp),note:r.note||''};});
+      hours:r.hours||0,kg:r.kg||0,rate:r.rate||empRate(r.emp,ldayDate),note:r.note||''};});
   if(!ldayDraft.length)ldayDraft=[{id:null,emp:'',job_ref:'',hours:0,kg:0,rate:0,note:''}];
   drawDayBook();
 }
@@ -10294,7 +10530,7 @@ function bindDayBook(){
       ldayDraft[i].job_ref=(q('ldJob')||{}).value||'';
       ldayDraft[i].hours=num((q('ldHrs')||{}).value);
       ldayDraft[i].kg=num((q('ldKg')||{}).value);
-      ldayDraft[i].rate=empRate(ldayDraft[i].emp);});
+      ldayDraft[i].rate=ldayRate(ldayDraft[i].emp,ldayDate,0);});
   };
   var light=function(){
     read();
@@ -10323,7 +10559,7 @@ function bindDayBook(){
     lrates.filter(function(r){return r.active!==false&&!on[r.emp_name];})
       .forEach(function(r){
         ldayDraft.push({id:null,emp:r.emp_name,job_ref:'',hours:0,kg:0,
-          rate:num(r.rate),note:''});});
+          rate:empRate(r.emp_name,ldayDate),note:''});});
     redraw();});
   Array.prototype.forEach.call(document.querySelectorAll('.ldDel'),function(b){
     b.addEventListener('click',function(){
@@ -10351,7 +10587,7 @@ function bindDayBook(){
         return {work_date:d,emp_name:r.emp,trade:tradeNorm(tradeOf(r.emp)),
           team:empTeam(r.emp)||'',bu:empBU(r.emp)||'',
           job_ref:r.job_ref||'',hours:num(r.hours),kg:num(r.kg),
-          rate:num(r.rate)||empRate(r.emp),note:r.note||'',
+          rate:num(r.rate)||empRate(r.emp,d),note:r.note||'',
           captured_by:(cUser&&cUser.name)||'',
           updated_at:new Date().toISOString()};});
       dbUpsert('labour_day',body,'work_date,emp_name,job_ref')
@@ -14827,6 +15063,8 @@ document.addEventListener('click',function(e){
   if(tid==='refreshBtn'){loadAll().then(function(){go(curTab||homeTab());});return;}
   if(tid==='apiKeyBtn'){oAPIKey();return;}
   if(tid==='addLRBtn'){oLR(null);return;}
+  if(tid==='impLRBtn'){lrPick();return;}
+  if(tid==='expLRBtn'){lrExport();return;}
   if(tid==='rptWipBtn'){wipReport(true);return;}
   if(tid==='rptLabourBtn'){rLabourReport();return;}
   if(tid==='rptProdBtn'){rProdReport();return;}
@@ -21771,10 +22009,11 @@ function jobCostFigures(ref){
       if(!en.emp)return;
       var hrs=(+en.mon||0)+(+en.tue||0)+(+en.wed||0)+(+en.thu||0)+(+en.fri||0)+(+en.sat||0);
       if(!hrs)return;
-      var rate=0;for(var i=0;i<lrates.length;i++){if(lrates[i].emp_name===en.emp){rate=+lrates[i].rate||0;break;}}
-      labHrs+=hrs;labCost+=hrs*rate;
-      if(!crew[en.emp])crew[en.emp]={h:0,c:0,r:rate};
-      crew[en.emp].h+=hrs;crew[en.emp].c+=hrs*rate;
+      var cost=wiRowCost(w,en);
+      labHrs+=hrs;labCost+=cost;
+      if(!crew[en.emp])crew[en.emp]={h:0,c:0,r:0};
+      var C=crew[en.emp];
+      C.h+=hrs;C.c+=cost;C.r=C.c/C.h;      /* the average, if the rate moved mid-job */
     });
   });
   var quote=+o.order_val||0;
