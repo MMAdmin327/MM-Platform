@@ -1241,7 +1241,34 @@ function bind(){
   });
 }
 
-window.QC={page:page,bind:bind,
+/* v4: what is waiting on a signature, for the Approvals button. It reads
+   only what is open and leaves this module's own lists alone, so asking
+   the question never opens a point or moves a gate. */
+function pending(){
+  if(!isSup())return Promise.resolve([]);
+  return Promise.all([
+    window.dbGetAll('qc_gates','state=in.(awaiting,blocked)'),
+    window.dbGetAll('qc_itp','state=in.(open,fail)&point_type=eq.H'),
+    window.dbGetAll('qc_ncr','state=eq.open')
+  ]).then(function(r){
+    var live={};
+    r[0].forEach(function(g){var x=live[g.mm];
+      if(!x||num(g.seq)<num(x.seq))live[g.mm]=g;});
+    return Object.keys(live).map(function(mm){
+      var g=live[mm];
+      return {mm:mm,bu:g.bu,
+        holds:r[1].filter(function(s){return String(s.mm)===mm&&s.bu===g.bu;}).length,
+        crit:r[2].filter(function(n){return String(n.mm)===mm&&n.severity==='Critical';}).length};
+    }).filter(function(x){return x.holds||!x.crit;});
+  });
+}
+/* open on one job's file, or on the board, with the latest figures */
+function show(mm){
+  qcMM=mm||qcMM;qcTab=mm?'job':'board';
+  return load();
+}
+
+window.QC={page:page,bind:bind,pending:pending,show:show,
   _g:gatesFor,_i:itpFor,_a:asmOf,_s:syncGates,_r:refreshTriggers,_load:load,
   _open:openJob,_book:bookPdf,
   isSup:isSup,isBoss:isBoss,canSee:canSee};

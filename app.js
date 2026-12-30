@@ -164,6 +164,7 @@ function dbGetAll(t,q){
    if it is not. */
 function dbUpsert(t,b,keyCols){
   mxClear();
+  apvTouch(t);
   var h={};Object.keys(WHDRS).forEach(function(k){h[k]=WHDRS[k];});
   h['Prefer']='resolution=merge-duplicates,return=representation';
   return fetch(SB+'/rest/v1/'+t+'?on_conflict='+encodeURIComponent(keyCols),
@@ -174,6 +175,7 @@ function dbUpsert(t,b,keyCols){
 }
 function dbPost(t,b){
   mxClear();
+  apvTouch(t);
   return fetch(SB+'/rest/v1/'+t,{method:'POST',headers:WHDRS,body:JSON.stringify(b)}).then(function(r){
     if(!r.ok)return r.json().then(function(e){throw new Error(e.message||'Error');});
     return r.json();
@@ -181,6 +183,7 @@ function dbPost(t,b){
 }
 function dbPatch(t,q,b){
   mxClear();
+  apvTouch(t);
   return fetch(SB+'/rest/v1/'+t+'?'+q,{method:'PATCH',headers:WHDRS,body:JSON.stringify(b)}).then(function(r){
     if(!r.ok)return r.json().then(function(e){throw new Error(e.message||'Error');});
     return r.json();
@@ -245,6 +248,7 @@ function loadAll(){
   }).then(function(){
     mxClear();
     sync(false,'Live');
+    apvRefresh();
   }).catch(function(e){mxClear();sync(false,'Error',true);toast('Load error: '+e.message,'e');});
 }
 
@@ -287,7 +291,8 @@ function doLogin(){
 
 function logout(){
   try{sessionStorage.removeItem('mm');}catch(e){}
-  cUser=null;
+  cUser=null;closeM();
+  apv.items=[];apv.bad=[];apv.at=0;apv.seq++;apvPaint();
   document.getElementById('app').style.display='none';
   document.getElementById('login').style.display='flex';
   document.getElementById('lp').value='';
@@ -306,6 +311,7 @@ function applyTabRights(){
   show('lratesTab',!isHOD||canLabour());     /* whoever keeps the rates */
   show('euTab',cUser.role!=='End User');
   show('usageTab',true);
+  apvPaint();
 }
 
 /* Who the estimator sees. Owner is Martin alone; the approver logins are
@@ -8050,8 +8056,92 @@ function lrStamp(){return {updated_on:new Date().toISOString(),updated_by:(cUser
 function lrErr(e){
   var m=String((e&&e.message)||e||'');
   return /column|schema cache/i.test(m)
-    ?'The database is not ready for this yet. Run MM_Platform_v138_labour_rates.sql in Supabase, then try again.':m;
+    ?'The database is not ready for this yet. Run '+(/\bbus\b/.test(m)?'MM_Platform_v139_labour_units.sql':'MM_Platform_v138_labour_rates.sql')+' in Supabase, then try again.':m;
 }
+
+/* v120: an employee can belong to several units. `bu` stays the main one,
+   which is what the labour and production reports group on, so nobody's
+   hours are counted twice. `bus` holds the whole list, main unit first, and
+   is only written once somebody has more than one. */
+function lrSplit(v){
+  var out=[];
+  String(v||'').split(',').forEach(function(x){x=x.trim();if(x&&out.indexOf(x)<0)out.push(x);});
+  return out;
+}
+function lrBUs(r){
+  var m=String((r&&r.bu)||'').trim(),L=lrSplit(r&&r.bus).filter(function(b){return b!==m;});
+  return m?[m].concat(L):L;
+}
+function lrUnitBody(b,L,r){
+  b.bu=L[0]||'';
+  if(L.length>1||(r&&r.bus))b.bus=L.length>1?L.join(', '):'';
+  return b;
+}
+var lrUnits=[];
+function lrUnitHtml(){
+  return '<label>Business units</label>'
+   +'<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">'
+   +(lrUnits.length?lrUnits.map(function(b,i){
+      return '<span class="lrU" style="display:inline-flex;align-items:center;gap:5px;border-radius:13px;padding:3px 5px 3px 10px;font-size:12px;font-weight:600;'
+       +(i?'background:#EAF1F8;color:#2E5C8A':'background:#16293B;color:#fff')+'">'+esc(b)
+       +(i?'<button type="button" class="lrUMain" data-i="'+i+'" title="Make this the main unit" style="border:0;background:transparent;cursor:pointer;font-size:10px;color:#2E5C8A;text-decoration:underline;padding:0 2px">make main</button>'
+          :'<span style="font-size:10px;font-weight:400;opacity:.75">main</span>')
+       +'<button type="button" class="lrUDel" data-i="'+i+'" title="Remove" style="border:0;background:transparent;cursor:pointer;font-size:13px;line-height:1;padding:0 4px;color:inherit">\u00d7</button></span>';}).join('')
+     :'<span style="font-size:12px;color:#C05621">No unit chosen yet</span>')
+   +'</div><div style="display:flex;flex-wrap:wrap;gap:5px">'
+   +BUS.filter(function(b){return lrUnits.indexOf(b)<0;}).map(function(b){
+      return '<button type="button" class="btn btn-sm lrUAdd" data-b="'+esc(b)+'" style="font-size:11px;padding:3px 9px">+ '+esc(b)+'</button>';}).join('')
+   +'</div><div style="font-size:11px;color:var(--muted);margin-top:6px;line-height:1.5">Pick as many as apply. Reports count the person under the main unit.</div>';
+}
+function lrUnitBind(){
+  var c=document.getElementById('mLRunits');if(!c)return;
+  c.innerHTML=lrUnitHtml();
+  c.onclick=function(e){
+    var t=e.target.closest('.lrUAdd,.lrUDel,.lrUMain');if(!t)return;
+    e.preventDefault();
+    var i=+t.getAttribute('data-i');
+    if(t.classList.contains('lrUAdd'))lrUnits.push(t.getAttribute('data-b'));
+    else if(t.classList.contains('lrUDel'))lrUnits.splice(i,1);
+    else lrUnits.unshift(lrUnits.splice(i,1)[0]);
+    c.innerHTML=lrUnitHtml();};
+}
+
+/* what the list is narrowed to. Kept between visits to the tab, so editing
+   somebody does not throw the filter away. It only hides rows: the download
+   and the import still work on everybody. */
+var lrFBU='',lrFQ='';
+function lrShown(r){
+  var U=lrBUs(r);
+  if(lrFBU==='-'?U.length:(lrFBU&&U.indexOf(lrFBU)<0))return false;
+  var q=lrFQ.trim().toLowerCase();
+  return !q||[r.emp_name,r.trade,r.emp_code,r.team].join(' ').toLowerCase().indexOf(q)>=0;
+}
+function lrCount(){
+  var L=lrates.filter(lrShown),a=L.filter(function(r){return r.active;}).length;
+  return (lrFBU||lrFQ.trim()?L.length+' of '+lrates.length+' shown':lrates.length+' employees')+' \u00b7 '+a+' active';
+}
+function lrBar(){
+  var n={},none=0;
+  lrates.forEach(function(r){var U=lrBUs(r);if(!U.length)none++;U.forEach(function(b){n[b]=(n[b]||0)+1;});});
+  var L=BUS.concat(Object.keys(n).filter(function(b){return BUS.indexOf(b)<0;}));
+  return '<div class="toolbar"><input type="text" id="lrQ" placeholder="Search name, trade, team or employee number..." value="'+esc(lrFQ)+'">'
+   +'<select id="lrBU"><option value="">All BUs</option>'
+   +L.map(function(b){return '<option value="'+esc(b)+'"'+(lrFBU===b?' selected':'')+'>'+esc(b)+' ('+(n[b]||0)+')</option>';}).join('')
+   +(none||lrFBU==='-'?'<option value="-"'+(lrFBU==='-'?' selected':'')+'>No business unit ('+none+')</option>':'')
+   +'</select><span id="lrN" style="font-size:11px;color:var(--muted)">'+lrCount()+'</span></div>';
+}
+function lrFilter(){
+  var by={},any=false;lrates.forEach(function(r){by[String(r.id)]=r;});
+  document.querySelectorAll('tr[data-lr]').forEach(function(t){
+    var r=by[t.getAttribute('data-lr')],on=!!r&&lrShown(r);
+    if(on)any=true;t.style.display=on?'':'none';});
+  var e=document.getElementById('lrNone');if(e)e.style.display=any?'none':'';
+  var c=document.getElementById('lrN');if(c)c.textContent=lrCount();
+}
+document.addEventListener('input',function(e){
+  if(e.target.id==='lrQ'){lrFQ=e.target.value;lrFilter();}});
+document.addEventListener('change',function(e){
+  if(e.target.id==='lrBU'){lrFBU=e.target.value;lrFilter();}});
 
 function rLRates(){
   /* whoever keeps the rates gets in, not only the full-access logins */
@@ -8064,17 +8154,19 @@ function rLRates(){
   +'<button class="btn btn-sm" id="expLRBtn">Download list</button>'
   +'<button class="btn btn-sm" id="impLRBtn">Import updated rates</button>'
   +'<button class="btn btn-p btn-sm" id="addLRBtn">+ Add employee</button></div></div>'
+  +lrBar()
   +'<div class="tw"><table><thead><tr><th>Employee name</th><th>Trade / Role</th><th>Business unit</th><th>Team</th><th>Rate per hour (R)</th><th>Engaged</th><th>Added</th><th>Updated</th><th>Status</th><th>Actions</th></tr></thead><tbody>'
   +lrates.map(function(r){
     var isCap=CAPTAINS.indexOf(r.emp_name)>=0,up=lrAhead(r);
-    return '<tr><td style="font-weight:500">'+esc(r.emp_name)+(isCap?' <span style="background:#fffbeb;color:#92400e;border:1px solid #fcd34d;font-size:10px;font-weight:700;padding:1px 5px;border-radius:10px;margin-left:4px">CAPTAIN</span>':'')+(r.emp_code?'<div class="mono" style="font-weight:400;font-size:10px;color:var(--muted)">'+esc(r.emp_code)+'</div>':'')+'</td>'
-    +'<td>'+(r.trade?esc(r.trade):none)+'</td><td>'+(r.bu?'<span class="badge b-bu">'+esc(r.bu)+'</span>':none)+'</td>'
+    return '<tr data-lr="'+esc(r.id)+'"'+(lrShown(r)?'':' style="display:none"')+'><td style="font-weight:500">'+esc(r.emp_name)+(isCap?' <span style="background:#fffbeb;color:#92400e;border:1px solid #fcd34d;font-size:10px;font-weight:700;padding:1px 5px;border-radius:10px;margin-left:4px">CAPTAIN</span>':'')+(r.emp_code?'<div class="mono" style="font-weight:400;font-size:10px;color:var(--muted)">'+esc(r.emp_code)+'</div>':'')+'</td>'
+    +'<td>'+(r.trade?esc(r.trade):none)+'</td><td>'+(lrBUs(r).map(function(b){return '<span class="badge b-bu" style="margin:1px 3px 1px 0">'+esc(b)+'</span>';}).join('')||none)+'</td>'
     +'<td style="font-size:11px">'+(r.team?esc(r.team):none)+'</td>'
     +'<td class="mono" style="font-weight:600">'+R2(+r.rate)+(up?'<div style="font-weight:400;font-size:10px;color:var(--amber)">'+R2(+up.rate)+' from '+fd(up.from)+'</div>':'')+'</td>'
     +'<td class="mono">'+lrDay(r.engaged_on)+'</td><td class="mono">'+lrWhen(r.created_at)+'</td>'
     +'<td class="mono"'+(r.updated_by?' title="By '+esc(r.updated_by)+'"':'')+'>'+lrWhen(r.updated_on)+'</td>'
     +'<td><span class="badge '+(r.active?'b-done':'b-lost')+'">'+(r.active?'Active':'Inactive')+'</span></td><td style="white-space:nowrap"><button class="btn-g" data-id="'+r.id+'" data-action="editLR">&#9998;</button> <button class="btn-d" data-id="'+r.id+'" data-action="delLR">&#10005;</button></td></tr>';}).join('')
-  +(lrates.length===0?'<tr><td colspan="10" class="empty">No employees loaded yet — add employees to enable WI labour costing</td></tr>':'')
+  +(lrates.length===0?'<tr><td colspan="10" class="empty">No employees loaded yet — add employees to enable WI labour costing</td></tr>'
+    :'<tr id="lrNone"'+(lrates.some(lrShown)?' style="display:none"':'')+'><td colspan="10" class="empty">Nobody matches that filter</td></tr>')
   +'</tbody></table></div></div>';
 }
 
@@ -8091,21 +8183,23 @@ function oLR(id){
   +'<datalist id="tradeList">'+TRADES.map(function(t){
       return '<option value="'+t+'">';}).join('')+'</datalist>'
   +'<div style="font-size:10px;color:#8A94A0;margin-top:3px">The Production Report groups '
-  +'people by this, so keep to the list where one fits.</div></div><div class="mfr"><label>Business unit</label>'+buS('mLRb',r.bu)+'</div></div>'
-  +'<div class="f2"><div class="mfr"><label>Team</label><select id="mLRteam"><option value="">— No team —</option>'+teamHeads().map(function(c){return '<option value="'+c+'"'+(r.team===c?' selected':'')+'>'+c+'’s team</option>';}).join('')+'</select></div>'
-  +'<div class="mfr"><label>Engagement date</label><input type="date" id="mLRe" value="'+esc(String(r.engaged_on||'').slice(0,10))+'"></div></div>'
+  +'people by this, so keep to the list where one fits.</div></div><div class="mfr"><label>Team</label><select id="mLRteam"><option value="">— No team —</option>'+teamHeads().map(function(c){return '<option value="'+c+'"'+(r.team===c?' selected':'')+'>'+c+'’s team</option>';}).join('')+'</select></div></div>'
+  +'<div class="mfr" id="mLRunits"></div>'
+  +'<div class="f2"><div class="mfr"><label>Engagement date</label><input type="date" id="mLRe" value="'+esc(String(r.engaged_on||'').slice(0,10))+'"></div>'
+  +'<div class="mfr"><label>Status</label><select id="mLRs"><option value="true"'+(r.active!==false?' selected':'')+'>Active</option><option value="false"'+(r.active===false?' selected':'')+'>Inactive</option></select></div></div>'
   +'<div class="f2"><div class="mfr"><label>Rate per hour (R excl VAT)</label><input type="text" inputmode="decimal" id="mLRr" value="'+(r.rate||0)+'"></div>'
   +(id?'<div class="mfr"><label>New rate applies from</label><input type="date" id="mLRf" value="'+td()+'"><div style="font-size:10px;color:#8A94A0;margin-top:3px">Only used if you change the rate. Work before this date keeps the old rate.</div></div>':'<div></div>')+'</div>'
-  +'<div class="mfr"><label>Status</label><select id="mLRs"><option value="true"'+(r.active!==false?' selected':'')+'>Active</option><option value="false"'+(r.active===false?' selected':'')+'>Inactive</option></select></div>'
   +(id?'<div class="info-box"><div class="info-box-sub">Added '+lrWhen(r.created_at)+' &middot; Updated '+lrWhen(r.updated_on)+(r.updated_by?' by '+esc(r.updated_by):'')+'</div>'
     +(L.length>1?'<div class="info-box-title" style="margin-top:7px">Rate history</div>'+L.slice().reverse().map(function(x){
       return '<div class="info-box-sub"><b>'+R2(+x.rate)+'</b> '+(x.from?'from '+fd(x.from)+(x.by?', set by '+esc(x.by):''):'before that')+'</div>';}).join(''):'')+'</div>':'')
   +'<div class="mfoot"><button class="btn" id="cancelLR">Cancel</button><button class="btn btn-p" id="saveLR">'+(id?'Update employee':'Save employee')+'</button></div>');
+  lrUnits=lrBUs(r);lrUnitBind();
   document.getElementById('cancelLR').addEventListener('click',closeM);
   document.getElementById('saveLR').addEventListener('click',function(){
     var n=gv('mLRn').trim();
     if(!n){toast('Please enter employee name','e');return;}
-    var b={emp_name:n,trade:gv('mLRt'),bu:gv('mLRb'),team:gv('mLRteam'),rate:gvn('mLRr'),active:gv('mLRs')==='true',engaged_on:gv('mLRe')||null,emp_code:lrCode(gv('mLRc'))||null};
+    var b={emp_name:n,trade:gv('mLRt'),bu:'',team:gv('mLRteam'),rate:gvn('mLRr'),active:gv('mLRs')==='true',engaged_on:gv('mLRe')||null,emp_code:lrCode(gv('mLRc'))||null};
+    lrUnitBody(b,lrUnits,r);
     if(id&&b.rate!==(+r.rate||0)){
       var from=gv('mLRf');
       if(!from){toast('Say which date the new rate applies from','e');return;}
@@ -8130,9 +8224,9 @@ function oLR(id){
 /* ── the list, out and back in ────────────────────────────────────────── */
 function lrExport(){
   if(!canLRates())return;
-  xlx(lrates.map(function(r){return {c:r.emp_code||'',n:r.emp_name,t:r.trade||'',b:r.bu||'',m:r.team||'',r:+r.rate||0,
+  xlx(lrates.map(function(r){return {c:r.emp_code||'',n:r.emp_name,t:r.trade||'',b:lrBUs(r).join(', '),m:r.team||'',r:+r.rate||0,
       e:String(r.engaged_on||'').slice(0,10),s:r.active?'Active':'Inactive'};}),
-    [{k:'c',l:'Employee code',w:14},{k:'n',l:'Employee name',w:28},{k:'t',l:'Trade / Role',w:24},{k:'b',l:'Business unit',w:18},{k:'m',l:'Team',w:18},
+    [{k:'c',l:'Employee code',w:14},{k:'n',l:'Employee name',w:28},{k:'t',l:'Trade / Role',w:24},{k:'b',l:'Business unit',w:26},{k:'m',l:'Team',w:18},
      {k:'r',l:'Rate per hour',w:14},{k:'e',l:'Engagement date',w:16},{k:'s',l:'Status',w:10}],
     'MM_Labour_Rates_'+td()+'.xlsx','Labour rates');
 }
@@ -8218,13 +8312,16 @@ function lrRead(wb){
         var n=c.name>=0?txt('name'):(txt('first')+' '+txt('sur')).trim();
         if(!/[a-z]/i.test(n)||/^(sub ?)?(grand )?totals?\b/i.test(n))continue;
         var st=txt('stat').toLowerCase(),rt=num(g('rate')),ed=lrDate(g('eng'),d1904);
-        var bt=lrKey(txt('bu')),bu='',tm=lrKey(txt('team')),team='';
-        BUS.forEach(function(b){if(lrKey(b)===bt||(bt==='laser'&&b==='Laser Cutting')||(bt==='wear'&&b==='Wear Protection'))bu=b;});
+        var bus=[],bbad=[],tm=lrKey(txt('team')),team='';
+        txt('bu').split(/[,;\/]/).forEach(function(w){
+          var bt=lrKey(w),bu='';if(!bt)return;
+          BUS.forEach(function(b){if(lrKey(b)===bt||(bt==='laser'&&b==='Laser Cutting')||(bt==='wear'&&b==='Wear Protection'))bu=b;});
+          if(!bu)bbad.push(w.trim());else if(bus.indexOf(bu)<0)bus.push(bu);});
         teamHeads().forEach(function(x){if(tm&&(lrKey(x)===tm||tm.indexOf(lrKey(x))===0))team=x;});
         out.push({line:i+1,name:n,alts:[n],code:lrCode(g('code')),rate:rt>0?Math.round(rt*100)/100:null,
           rateBad:c.rate>=0&&String(g('rate')).trim()!==''&&!(rt>0),
           engaged:ed||null,dateBad:ed===false?String(g('eng')):'',
-          trade:txt('trade'),bu:bu,buBad:bt&&!bu?txt('bu'):'',team:team,
+          trade:txt('trade'),bu:bus[0]||'',bus:bus,buBad:bbad.join(', '),team:team,
           active:!st?null:/^(inactive|no|n|false|0|terminated|resigned|dismissed|left|retrenched|deceased)/.test(st)?false
             :/^(active|yes|y|true|1|employed|current|permanent|contract)/.test(st)?true:null});
       }
@@ -8284,7 +8381,7 @@ function lrPlan(rows,from,pick,o){
     if(!r&&x.office&&!o.office&&x.rate){it.kind='office';return;}
     if(x.rate>1000){it.kind='bad';it.why='Too high for an hourly rate. It looks like a weekly or monthly figure';return;}
     if(x.dateBad)it.warn.push('Engagement date “'+x.dateBad+'” could not be read');
-    if(x.buBad)it.warn.push('Business unit “'+x.buBad+'” is not one of ours'+(r?', so it was left as it is':''));
+    if(x.buBad)it.warn.push('Business unit “'+x.buBad+'” is not one of ours'+(r&&!x.bu?', so it was left as it is':''));
     if(x.rateBad)it.warn.push('Rate could not be read');
     if(x.rate>500)it.warn.push('High for an hourly rate. Is it monthly or weekly?');
     if(!r){
@@ -8292,6 +8389,7 @@ function lrPlan(rows,from,pick,o){
       it.kind='new';
       it.body={emp_name:x.name,trade:x.trade,bu:x.bu,team:x.team,rate:x.rate,active:x.active!==false,
         engaged_on:x.engaged,emp_code:x.code||null,rate_log:[{rate:x.rate,from:null}]};
+      if(x.bus&&x.bus.length>1)it.body.bus=x.bus.join(', ');
       if(!x.bu)it.warn.push('No business unit. Set it afterwards');
       return;
     }
@@ -8314,7 +8412,15 @@ function lrPlan(rows,from,pick,o){
        unless it is asked for */
     [['trade',x.trade,'Trade'],['bu',x.bu,'BU']].forEach(function(z){
       if(o.pay&&!o.trade&&String(r[z[0]]||'').trim()){
-        if(z[1]&&lrKey(z[1])!==lrKey(r[z[0]]))it.differs=true;return;}
+        if(z[1]&&(z[0]==='bu'?lrBUs(r).indexOf(z[1])<0:lrKey(z[1])!==lrKey(r[z[0]])))it.differs=true;return;}
+      if(z[0]==='bu'){
+        /* several units replace the list. One unit the person already has
+           changes nothing; a new one takes over as the main unit. */
+        var have=lrBUs(r),want=(x.bus&&x.bus.length>1)?x.bus
+          :(!x.bu||have.indexOf(x.bu)>=0)?have:[x.bu].concat(have.slice(1));
+        if(want.join()!==have.join()){lrUnitBody(b,want,r);
+          it.ch.push('BU '+(have.join(', ')||'\u2014')+' \u2192 '+want.join(', '));}
+        return;}
       set(z[0],z[1],z[2]);});
     if(x.code&&lrCode(r.emp_code)!==x.code){b.emp_code=x.code;it.ch.push('Payroll number '+x.code);}
     if(x.active!==null&&x.active!==(r.active!==false)){b.active=x.active;it.ch.push(x.active?'Made active':'Made inactive'+(x.left?', left '+fd(x.left):''));}
@@ -8370,7 +8476,7 @@ function lrPreview(file,d,st){
       +(x.full?'<div style="font-size:11px;color:var(--muted);white-space:normal">Payroll: '+esc([x.full,x.code,x.trade,x.dept,x.engaged?'engaged '+fd(x.engaged):''].filter(Boolean).join(' · '))+'</div>':'');
     else if(it.kind==='bad')what='<span style="color:var(--red)">'+esc(it.why)+'</span>';
     else what=it.ch.filter(function(c){return c!=='rate';}).map(esc).join('<br>')
-      +(it.kind==='new'?[x.trade,x.bu,x.engaged?'engaged '+fd(x.engaged):''].filter(Boolean).map(esc).join(' · '):'');
+      +(it.kind==='new'?[x.trade,(x.bus&&x.bus.length>1?x.bus.join(', '):x.bu),x.engaged?'engaged '+fd(x.engaged):''].filter(Boolean).map(esc).join(' · '):'');
     var asked=it.like&&it.like.length&&it.kind!=='ask'?' <button class="btn-g lrUndo" data-l="'+x.line+'" style="font-size:11px" title="Choose again">change</button>':'';
     return '<tr><td><span class="badge '+tag[0]+'">'+tag[1]+'</span></td><td style="font-weight:500">'+esc(it.r?it.r.emp_name:x.name)
       +(it.r&&lrKey(it.r.emp_name)!==lrKey(x.name)?'<div style="font-weight:400;font-size:10px;color:var(--muted)">listed as '+esc(x.name)+'</div>':'')+asked+'</td>'
@@ -8423,6 +8529,8 @@ function lrApply(file,from,upd,neu,off){
       return dbPatch('labour_rates','id=eq.'+j.id,j.b).then(function(r){
         if(!r||!r.length)throw new Error(j.n+' is no longer in the register');done++;});}));});
   })(jobs.slice(i,i+8));
+  /* rows sent together must all carry the same columns */
+  if(neu.some(function(it){return it.body.bus;}))neu.forEach(function(it){it.body.bus=it.body.bus||'';});
   p.then(function(){return neu.length?dbPost('labour_rates',neu.map(function(it){return it.body;})):null;})
    .then(function(){
      logAudit('imported labour rates','labour',file,upd.length+' updated, '+neu.length+' added, '+off.length+' made inactive. Rates from '+fd(from)+'. '
@@ -15293,7 +15401,7 @@ function oDrw(id){
   var ordOpts=openOrds.map(function(o){return '<option value="'+o.ref+'"'+(d&&d.job_ref===o.ref?' selected':'')+'>'+o.ref+' — '+o.client+'</option>';}).join('');
   var leadOpts=openLeads.map(function(l){return '<option value="'+l.ref+'"'+(d&&d.lead_ref===l.ref?' selected':'')+'>'+l.ref+' — '+l.client+'</option>';}).join('');
   var isLead=d&&!d.job_ref&&d.lead_ref;
-  var dmList=lrates.filter(function(r){return r.active&&r.bu==='Draughting';}).map(function(r){return '<option value="'+r.emp_name+'">';}).join('');
+  var dmList=lrates.filter(function(r){return r.active&&lrBUs(r).indexOf('Draughting')>=0;}).map(function(r){return '<option value="'+r.emp_name+'">';}).join('');
 
   openM('<div class="mtitle">'+(id?'Edit drawing':'New drawing')+'</div>'
   +'<div class="mfr"><label>Linked to</label><select id="dLinkType" onchange="drwToggleLink()"><option value="job"'+(isLead?'':' selected')+'>A job (MM number)</option><option value="lead"'+(isLead?' selected':'')+'>A quote / lead &mdash; no order yet</option></select></div>'
@@ -23418,3 +23526,257 @@ function sageCommit(){
      .catch(function(e){toast(e.message,'e');});
   },'Import');
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+   v120 — APPROVALS WAITING ON ME
+   One button beside the user's name. It gathers what is waiting out of the
+   modules that already own each approval and takes the person to the place
+   where it is given. Nothing is approved from here, and nobody gains a
+   right: every line is behind the same rule the module itself uses.
+
+   Own is what the person is the named approver for. Stand-in is what they
+   MAY release while somebody else is away; it is listed apart and is not
+   in the red number, or Tian's count would always include Eben's work.
+   ══════════════════════════════════════════════════════════════════════ */
+var apv={items:[],bad:[],at:0,seq:0}, apvLater=null;
+var APV_GROUPS=[
+  ['quote','Quotes','Estimator \u203a Approvals'],
+  ['budget','Over-expenditure','Budget \u203a Over-expenditure approvals'],
+  ['nest','Laser nests','Laser Optimizer \u203a Nests'],
+  ['adhoc','Ad hoc laser cuts','Laser Optimizer \u203a Nests'],
+  ['qc','Quality sign-off and release','Planner \u203a Quality control']];
+
+function apvUser(){return String((cUser&&(cUser.u||cUser.euid))||'').toLowerCase();}
+function apvEst(){
+  return canEst()&&['martin','tian','draughting','eben'].indexOf(apvUser())>=0;}
+function apvMay(){
+  if(!cUser)return {};
+  return {quote:apvEst(),
+    budget:canBudgetView()&&canBudgetApprove(),
+    nest:canLaser()&&canApproveNest(),
+    adhoc:canLaser()&&canLaserRelease(),
+    qc:!!(window.QC&&QC.pending&&QC.isSup())};
+}
+function apvAny(){var m=apvMay();return Object.keys(m).some(function(k){return m[k];});}
+
+/* ── what is waiting ─────────────────────────────────────────────────── */
+function apvQuotes(){
+  var parse=function(d){if(typeof d==='string'){try{return JSON.parse(d);}catch(e){return {};}}return d||{};};
+  /* the saved quote carries the whole estimate, so ask for the few fields
+     needed; a database that will not answer that gets the plain question */
+  var light='select=doc_id,no:doc-%3E%3EquoteNo,client:doc-%3E%3Eclient,project:doc-%3E%3Eproject,'
+    +'v:doc-%3E%3Ev,wf:doc-%3Ewf&doc-%3Ewf-%3E%3Estatus=eq.submitted';
+  return Promise.all([
+    dbGetAll('est_quotes',light).catch(function(){
+      return dbGetAll('est_quotes').then(function(L){return L.map(function(r){
+        var d=parse(r.doc);
+        return {doc_id:r.doc_id,no:d.quoteNo,client:d.client,project:d.project,v:d.v,wf:d.wf};});});}),
+    dbGetAll('est_config','doc_id=eq.workflow').catch(function(){return[];})
+  ]).then(function(r){
+    var cfg=parse((r[1][0]||{}).doc).appr||{},me=apvUser(),mine='';
+    if(me==='martin')mine='ceo';
+    else if(cfg.tian&&String(cfg.tian.id||'').toLowerCase()===me)mine='tian';
+    else if(cfg.eben&&String(cfg.eben.id||'').toLowerCase()===me)mine='eben';
+    else mine=(me==='tian')?'tian':'eben';
+    var NM={tian:'Tian',eben:'Eben'},out=[];
+    r[0].forEach(function(q){
+      var wf=parse(q.wf);
+      if(wf.status!=='submitted')return;
+      var open=Object.keys(wf.steps||{}).filter(function(k){return wf.steps[k].ok==null;});
+      var fin=!open.length&&wf.final&&wf.final.need&&wf.final.ok==null;
+      if(!open.length&&!(fin&&mine==='ceo'))return;
+      var own=open.indexOf(mine)>=0||(fin&&mine==='ceo');
+      out.push({g:'quote',id:String(q.doc_id),own:own,ref:q.no||q.doc_id,
+        what:[q.client,q.project].filter(Boolean).join(' \u00b7 '),
+        amt:R(num(q.v))+' excl VAT',at:wf.at,
+        note:fin?'Final approval':own?'Your business units'
+          :'Waiting on '+open.map(function(k){return NM[k]||k;}).join(' and ')});
+    });
+    return out;
+  });
+}
+function apvBudget(){
+  return dbGetAll('budget_approvals','status=eq.Pending').then(function(L){
+    return L.map(function(a){return {g:'budget',id:String(a.id),own:true,ref:a.doc_no||'',
+      what:[a.bu,a.period?fdMon(a.period):'',a.job_ref].filter(Boolean).join(' \u00b7 '),
+      amt:R(num(a.over_by))+' over',at:a.raised_at,
+      note:a.raised_by?'Raised by '+a.raised_by:''};});});
+}
+function apvLaser(may){
+  return dbGetAll('laser_nests').then(function(L){
+    var out=[],me=apvUser(),liz=me==='drawing'||(euSelf()||{}).can_laser_release===true;
+    L.forEach(function(n){
+      if(n.archived||n.cut_done||['Cut','Cancelled','Declined'].indexOf(n.status)>=0)return;
+      var size=[n.material,num(n.thickness)?N2(n.thickness)+' mm':'',n.plt_no].filter(Boolean).join(' \u00b7 ');
+      if(adhocHeld(n)){
+        if(may.adhoc&&n.release_status!=='Declined')
+          out.push({g:'adhoc',id:n.nest_no,own:liz,ref:n.nest_no,what:size,amt:'',
+            at:n.requested_at||n.created_at,
+            note:(n.requested_by?'Asked for by '+n.requested_by:'')+(liz?'':(n.requested_by?' \u00b7 ':'')+'Waiting on Lize')});
+        return;
+      }
+      if(may.nest&&nestAppr(n)==='Pending')
+        out.push({g:'nest',id:n.nest_no,own:me==='draughting',ref:n.nest_no,what:size,
+          amt:(num(n.part_count)||0)+' parts',at:n.created_at,note:me==='draughting'?'':'Waiting on Eben'});
+    });
+    return out;
+  });
+}
+function apvQC(){
+  var own=/QC Supervisor/i.test((cUser&&cUser.role)||'');
+  return QC.pending().then(function(L){
+    return L.map(function(x){return {g:'qc',id:x.mm,own:own,ref:x.mm,what:x.bu,
+      amt:x.holds?x.holds+' hold point'+(x.holds===1?'':'s'):'',at:'',
+      note:(x.holds?'To sign':'All hold points signed \u2014 ready to release')+(own?'':' \u00b7 waiting on Jason')};});});
+}
+
+/* A list that could not be read is named on the sheet. Silence there would
+   read as "nothing is waiting", which is the one thing it must not say. */
+function apvRefresh(){
+  if(!cUser||!apvAny()){apv.items=[];apv.bad=[];apvPaint();return Promise.resolve();}
+  var may=apvMay(),seq=++apv.seq,who=apvUser(),bad=[],jobs=[];
+  var add=function(name,f){jobs.push(Promise.resolve().then(f).catch(function(e){
+    console.warn('approvals, '+name+':',e&&e.message);bad.push(name);return[];}));};
+  if(may.quote)add('quotes',apvQuotes);
+  if(may.budget)add('over-expenditure',apvBudget);
+  if(may.nest||may.adhoc)add('laser',function(){return apvLaser(may);});
+  if(may.qc)add('quality',apvQC);
+  return Promise.all(jobs).then(function(r){
+    if(seq!==apv.seq||who!==apvUser())return;      /* a newer look, or a new user */
+    apv.items=[].concat.apply([],r).sort(function(a,b){
+      return String(a.at||'9').localeCompare(String(b.at||'9'));});
+    apv.bad=bad;apv.at=Date.now();
+    apvPaint();
+    if(document.getElementById('apvSheet'))apvDraw();
+  });
+}
+/* a save to any table an approval lives in is worth another look */
+var APV_TABLES=['budget_approvals','laser_nests','est_quotes','qc_gates','qc_itp','qc_ncr'];
+function apvTouch(t){
+  if(APV_TABLES.indexOf(t)<0||!cUser)return;
+  clearTimeout(apvLater);apvLater=setTimeout(apvRefresh,1500);
+}
+setInterval(function(){if(cUser&&!document.hidden)apvRefresh();},180000);
+
+/* ── the button ──────────────────────────────────────────────────────── */
+function apvPaint(){
+  var b=document.getElementById('apvBtn');if(!b)return;
+  var show=!!cUser&&apvAny();
+  b.style.display=show?'':'none';
+  if(!show)return;
+  var own=apv.items.filter(function(x){return x.own;}).length,sub=apv.items.length-own;
+  b.classList.toggle('on',own>0);
+  b.innerHTML='Approvals'+(own?'<span class="apv-n">'+own+'</span>'
+    :sub?'<span class="apv-n apv-s">'+sub+'</span>':'');
+  b.title=own?own+' waiting for you'+(sub?', and '+sub+' you can stand in for':'')
+    :sub?'Nothing in your name. '+sub+' you can stand in for':'Nothing is waiting for you';
+}
+
+/* ── the sheet ───────────────────────────────────────────────────────── */
+function apvAge(at){
+  if(!at)return '';
+  var d=new Date(at);if(isNaN(d))return '';
+  var n=-dd(dstr(d));
+  return n<=0?'today':n===1?'1 day':n+' days';
+}
+function apvRows(L){
+  return APV_GROUPS.map(function(g){
+    var G=L.filter(function(x){return x.g===g[0];});
+    if(!G.length)return '';
+    return '<div class="apv-g"><button class="apv-h" data-apvg="'+g[0]+'"><b>'+g[1]+'</b>'
+      +'<span class="apv-n apv-s">'+G.length+'</span><span class="apv-w">'+g[2]+' \u203a</span></button>'
+      +G.map(function(x){
+        var age=apvAge(x.at);
+        return '<button class="apv-r" data-apv="'+apv.items.indexOf(x)+'">'
+         +'<span class="apv-ref">'+esc(x.ref)+'</span>'
+         +'<span class="apv-t">'+esc(x.what||'')+(x.note?'<small>'+esc(x.note)+'</small>':'')+'</span>'
+         +'<span class="apv-a">'+esc(x.amt||'')+(age?'<small>'+(age==='today'?'today':'waiting '+age)+'</small>':'')+'</span>'
+         +'<span class="apv-go">\u203a</span></button>';}).join('')+'</div>';}).join('');
+}
+function apvDraw(){
+  var el=document.getElementById('apvSheet');if(!el)return;
+  var own=apv.items.filter(function(x){return x.own;}),sub=apv.items.filter(function(x){return !x.own;});
+  var h='';
+  if(apv.bad.length)h+='<div class="apv-bad">Could not check: '+esc(apv.bad.join(', '))
+    +'. There may be approvals there that are not listed.</div>';
+  h+=own.length?apvRows(own)
+    :'<div class="empty" style="padding:22px">'+(apv.at?'Nothing is waiting for you.':'Checking\u2026')+'</div>';
+  if(sub.length)h+='<div class="apv-sub">You can also stand in on these</div>'+apvRows(sub);
+  el.innerHTML=h;
+}
+function apvOpen(){
+  openM('<div class="mtitle">Approvals \u2014 '+esc((cUser&&cUser.name)||'')+'</div>'
+    +'<div style="font-size:12px;color:var(--muted);margin-bottom:12px">Click a line to go to it. '
+    +'You approve it there, not here.</div><div id="apvSheet"></div>'
+    +'<div class="mfoot"><button class="btn" id="apvX">Close</button></div>',760);
+  document.getElementById('apvX').addEventListener('click',closeM);
+  document.getElementById('apvSheet').addEventListener('click',function(e){
+    var r=e.target.closest('[data-apv]'),g=e.target.closest('[data-apvg]');
+    if(r){var x=apv.items[+r.getAttribute('data-apv')];if(x)apvGo(x.g,x.id);}
+    else if(g)apvGo(g.getAttribute('data-apvg'),'');});
+  apvDraw();apvRefresh();
+}
+
+/* ── taking them there ───────────────────────────────────────────────── */
+function apvTab(tab){
+  document.querySelectorAll('.nbtn').forEach(function(x){
+    x.classList.toggle('active',x.getAttribute('data-tab')===tab);});
+  go(tab);
+}
+function apvMark(el){
+  if(!el)return;
+  var t=el.closest('tr')||el.closest('.card')||el;
+  t.scrollIntoView({block:'center'});
+  t.style.outline='2px solid #C8891A';t.style.outlineOffset='-2px';
+  setTimeout(function(){t.style.outline='';},4000);
+}
+function apvGone(){toast('That one has already been dealt with','i');apvRefresh();}
+function apvFind(sel,attr,val){
+  var hit=null;document.querySelectorAll(sel).forEach(function(b){
+    if(!hit&&(val===''||b.getAttribute(attr)===val))hit=b;});
+  return hit;
+}
+function apvGo(g,id){
+  closeM();
+  var fail=function(e){toast(e.message||String(e),'e');};
+  if(g==='budget')
+    return loadBudget().then(function(){
+      apvTab('budget');
+      setTimeout(function(){var b=apvFind('.apprOk','data-id',id);if(b)apvMark(b);else apvGone();},60);}).catch(fail);
+  if(g==='nest'||g==='adhoc')
+    return loadLaser().then(function(){
+      lasPane='nests';lasBatchOpen=null;lasNest=id||null;
+      apvTab('laser');
+      if(!id)return;
+      var n=null;lnests.forEach(function(x){if(x.nest_no===id)n=x;});
+      if(!n||(g==='nest'?nestAppr(n)!=='Pending':!(adhocHeld(n)&&n.release_status!=='Declined')))return apvGone();
+      setTimeout(function(){
+        if(g==='adhoc')return apvMark(document.getElementById('lasRelOk'));
+        apvMark(apvFind('.lasAppr','data-no',id));lasApprove(id);},60);}).catch(fail);
+  if(g==='qc'){
+    plTab='qc';
+    return QC.show(id).then(function(){apvTab('planner');}).catch(fail);
+  }
+  if(g==='quote'){
+    /* the Estimator starts itself the first time it is shown */
+    apvTab('est');
+    var tries=0,wait=function(){
+      if(curTab!=='est')return;
+      var A=window.EST_API,ready=A&&A.WF&&A.quotes&&document.getElementById('apprWrap');
+      if(ready&&(!id||A.quotes().some(function(q){return q.id===id;})||tries>=20)){
+        return A.WF().refresh().then(function(){
+          if(curTab!=='est')return;
+          var S=A.S();S.tab='appr';A.setS(S);
+          if(!id)return;
+          var q=A.quotes().filter(function(x){return x.id===id;})[0];
+          if(!q||!A.WF().needsMe(q))return apvGone();
+          var b=apvFind('[data-wfrev]','data-wfrev',id);if(b)b.click();
+        }).catch(fail);
+      }
+      if(++tries<40)setTimeout(wait,250);
+      else toast('The Estimator is slow to load. Open its Approvals tab.','e');};
+    wait();
+  }
+}
+(function(){var b=document.getElementById('apvBtn');if(b)b.addEventListener('click',apvOpen);})();
+

@@ -88,6 +88,25 @@ body{font-family:'DM Sans',sans-serif;background:#fff;color:var(--text);font-siz
 .hdr-urole{color:rgba(255,255,255,.4);font-size:10px}
 .btn-out{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);color:rgba(255,255,255,.6);font-family:'DM Sans',sans-serif;font-size:11px;padding:5px 12px;border-radius:var(--r);cursor:pointer}
 .btn-out:hover{background:rgba(255,255,255,.14);color:#fff}
+/* v120 - approvals waiting on the person signed in */
+#apvBtn{white-space:nowrap;color:#fff}
+#apvBtn.on{background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.4);font-weight:600}
+.apv-n{display:inline-block;min-width:18px;padding:1px 6px;margin-left:7px;border-radius:9px;background:#C53030;color:#fff;font-size:10px;font-weight:700;text-align:center}
+.apv-n.apv-s{background:#64748B}
+.apv-g{border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-bottom:11px}
+.apv-h,.apv-r{display:flex;align-items:center;gap:11px;width:100%;border:0;background:#fff;font-family:inherit;text-align:left;cursor:pointer;padding:10px 13px;color:var(--text)}
+.apv-h{background:#F4F8FC;font-size:13px;gap:2px}
+.apv-w{margin-left:auto;font-size:11px;color:var(--muted)}
+.apv-r{border-top:1px solid var(--border);font-size:12px}
+.apv-r:hover,.apv-h:hover{background:#E8F2FB}
+.apv-ref{font-family:'DM Mono',monospace;font-weight:600;color:var(--navy);flex:0 0 150px;overflow-wrap:anywhere}
+.apv-t{flex:1;min-width:0}
+.apv-a{text-align:right;font-weight:600;white-space:nowrap}
+.apv-t small,.apv-a small{display:block;font-size:11px;font-weight:400;color:var(--muted);margin-top:2px}
+.apv-go{color:var(--muted);font-size:16px}
+.apv-sub{font-size:12px;font-weight:600;color:var(--muted);margin:16px 0 8px}
+.apv-bad{background:var(--amber-bg);border:1px solid #F3D9A6;color:var(--amber);border-radius:7px;padding:9px 12px;font-size:12px;margin-bottom:11px}
+@media (max-width:560px){.apv-r{flex-wrap:wrap;gap:5px 11px}.apv-ref{flex:1 1 60%}.apv-t{flex:1 1 100%;order:3}.apv-go{display:none}.apv-w{display:none}}
 /* the nav continues the header's navy rather than breaking it with a white band.
    The live tab is a solid Primary Blue pill - it reads at arm's length on a tablet
    in a way a 2px underline never did. */
@@ -425,6 +444,7 @@ tr:hover td{background:#f8fafc}
       <div class="fysel" id="fyWrap"></div>
       <div style="display:flex;align-items:center;gap:5px"><div class="sdot" id="sdot"></div><span class="slbl" id="slbl">Ready</span></div>
       <div><div class="hdr-uname" id="uname">-</div><div class="hdr-urole" id="urole">-</div></div>
+      <button class="btn-out" id="apvBtn" style="display:none">Approvals</button>
       <button class="btn-out" id="apiKeyBtn" title="Set Anthropic API Key">🔑 API Key</button>
       <button class="btn-out" id="logoutBtn">Sign out</button>
     </div>
@@ -436,9 +456,9 @@ tr:hover td{background:#f8fafc}
   </div>
 </div>
 </div>
-<script src="app.js?v=119"></script>
+<script src="app.js?v=120"></script>
 <script src="estimator.js?v=32"></script>
 <script src="activity.js?v=4"></script>
-<script src="qc.js?v=3"></script>
+<script src="qc.js?v=4"></script>
 </body>
 </html>
