@@ -428,9 +428,17 @@ function cfm(title,msg,cb,okLabel){
   document.getElementById('cfmYes').addEventListener('click',function(){el.remove();cb();});
 }
 
+/* v125: m:1 marks a money column. The cell stays a number, so it still adds
+   up in Excel, and is shown as rand. f is any other number format. */
+var XL_ZAR='"R" #,##0.00;[Red]-"R" #,##0.00';
 function xlx(data,cols,file,sheet){
   var ws=XLSX.utils.aoa_to_sheet([cols.map(function(c){return c.l;}),].concat(data.map(function(r){return cols.map(function(c){return r[c.k]!==undefined?r[c.k]:'';})})));
-  ws['!cols']=cols.map(function(c){return {wch:c.w||14};});
+  cols.forEach(function(c,ci){
+    var z=c.m?XL_ZAR:c.f;if(!z)return;
+    for(var ri=1;ri<=data.length;ri++){
+      var x=ws[XLSX.utils.encode_cell({r:ri,c:ci})];
+      if(x&&x.t==='n')x.z=z;}});
+  ws['!cols']=cols.map(function(c){return {wch:Math.max(c.w||14,c.m?16:0)};});
   var wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,sheet);
   XLSX.writeFile(wb,file);toast('Excel exported','s');
 }
@@ -2224,7 +2232,7 @@ function budDot(st,small){
    figures are grouped. R100000 is not a number anybody can read at a glance. */
 function budN(v){
   var n=Math.round(num(v));
-  return (n<0?'\u2212':'')+Math.abs(n).toLocaleString('en-ZA').replace(/,/g,'\u00a0');
+  return (n<0?'\u2212':'')+'R\u202f'+Math.abs(n).toLocaleString('en-ZA').replace(/,/g,'\u00a0');
 }
 function budPct(p){
   if(p>=999)return '<span style="color:#C0392B">no budget</span>';
@@ -2330,7 +2338,7 @@ function rBudget(){
    +'<div class="tw"><table><thead><tr><th style="min-width:130px">Business unit</th>'
    +MS.map(function(p){
      var cur=(p===nowP);
-     return '<th class="num" style="min-width:76px'+(cur?';background:#eef4fa':'')+'">'
+     return '<th class="num" style="min-width:92px;white-space:nowrap'+(cur?';background:#eef4fa':'')+'">'
       +p.slice(5)+'<span style="display:block;font-size:10px;font-weight:400;color:var(--muted)">'
       +(cur?'this month':'')+'</span></th>';}).join('')
    +'<th class="num" style="min-width:96px">Year</th></tr></thead><tbody>';
@@ -3470,8 +3478,8 @@ function budExcel(){
     });
   });
   var cols=[{k:'bu',l:'Business unit',w:18},{k:'line',l:'Line',w:11}]
-    .concat(MS.map(function(p){return {k:p,l:p,w:12};}))
-    .concat([{k:'year',l:'Year',w:14}]);
+    .concat(MS.map(function(p){return {k:p,l:p,w:12,m:1};}))
+    .concat([{k:'year',l:'Year',w:14,m:1}]);
   xlx(rows,cols,'MM_Budget_'+FY+'.xlsx','Budget '+FY);
 }
 
@@ -8146,28 +8154,28 @@ function expLeads(){
   var bu=gv('lbu'),st=gv('lst');
   var f=leads.filter(function(l){return l.status!=='Moved'&&(!bu||l.bu===bu)&&(!st||l.status===st);});
   xlx(f.map(function(l){return {a:l.ref,b:l.client,c:l.bu,d:l.type,e:l.contact,f:fd(l.received),g:fd(l.quote_due),h:l.status,i:+l.quote_val||0,j:l.notes};}),
-  [{k:'a',l:'Ref',w:14},{k:'b',l:'Client',w:22},{k:'c',l:'BU',w:18},{k:'d',l:'Description',w:40},{k:'e',l:'Contact',w:18},{k:'f',l:'Received',w:13},{k:'g',l:'Quote Due',w:12},{k:'h',l:'Status',w:10},{k:'i',l:'Quote Value',w:14},{k:'j',l:'Notes',w:30}],
+  [{k:'a',l:'Ref',w:14},{k:'b',l:'Client',w:22},{k:'c',l:'BU',w:18},{k:'d',l:'Description',w:40},{k:'e',l:'Contact',w:18},{k:'f',l:'Received',w:13},{k:'g',l:'Quote Due',w:12},{k:'h',l:'Status',w:10},{k:'i',l:'Quote Value',m:1,w:14},{k:'j',l:'Notes',w:30}],
   'MM_Leads.xlsx','New Business');
 }
 function expOrders(){
   var bu=gv('obu'),st=gv('ost');
   var f=orders.filter(function(o){return inFY(o)&&!o.invoiced&&(o.status!=='Cancelled'||st==='Cancelled')&&(!bu||o.bu===bu)&&(!st||o.status===st);});
   xlx(f.map(function(o){return {a:o.ref,b:o.client,c:o.bu,d:o.type,e:+o.order_val||0,f:fd(o.received),g:fd(o.due),h:o.status,i:o.invoiced?'Yes':'No',j:o.notes};}),
-  [{k:'a',l:'Job #',w:10},{k:'b',l:'Client',w:22},{k:'c',l:'BU',w:18},{k:'d',l:'Description',w:40},{k:'e',l:'Value',w:14},{k:'f',l:'Received',w:13},{k:'g',l:'Due',w:12},{k:'h',l:'Status',w:12},{k:'i',l:'Invoiced',w:9},{k:'j',l:'Notes',w:30}],
+  [{k:'a',l:'Job #',w:10},{k:'b',l:'Client',w:22},{k:'c',l:'BU',w:18},{k:'d',l:'Description',w:40},{k:'e',l:'Value',w:14,m:1},{k:'f',l:'Received',w:13},{k:'g',l:'Due',w:12},{k:'h',l:'Status',w:12},{k:'i',l:'Invoiced',w:9},{k:'j',l:'Notes',w:30}],
   'MM_Orders.xlsx','Order Book');
 }
 function expBuyer(){
   var bu=gv('bbu');
   var f=spos.filter(function(p){return !bu||p.bu===bu;});
   xlx(f.map(function(p){return {a:p.spref,b:p.job_ref,c:p.bu,d:p.supplier,e:p.description,f:+p.amount||0,g:fd(p.ordered),h:p.received?'Received':'Pending'};}),
-  [{k:'a',l:'SPO Ref',w:12},{k:'b',l:'Job #',w:10},{k:'c',l:'BU',w:18},{k:'d',l:'Supplier',w:22},{k:'e',l:'Description',w:30},{k:'f',l:'Amount',w:14},{k:'g',l:'Ordered',w:13},{k:'h',l:'Status',w:12}],
+  [{k:'a',l:'SPO Ref',w:12},{k:'b',l:'Job #',w:10},{k:'c',l:'BU',w:18},{k:'d',l:'Supplier',w:22},{k:'e',l:'Description',w:30},{k:'f',l:'Amount',m:1,w:14},{k:'g',l:'Ordered',w:13},{k:'h',l:'Status',w:12}],
   'MM_Buyer.xlsx','Supplier POs');
 }
 function expJC(){
   var bu=gv('jbu'),st=gv('jst');
   var f=jcs.filter(function(j){return (!bu||j.bu===bu)&&(!st||j.status===st);});
   xlx(f.map(function(j){var hV=(+j.actual_hrs||0)-(+j.budget_hrs||0),mV=(+j.mat_actual||0)-(+j.mat_budget||0);return {a:j.jcref,b:j.job_ref,c:j.bu,d:j.description,e:j.assigned,f:+j.budget_hrs||0,g:+j.actual_hrs||0,h:hV,i:+j.mat_budget||0,j:+j.mat_actual||0,k:mV,l:j.status};}),
-  [{k:'a',l:'JC Ref',w:12},{k:'b',l:'Job #',w:10},{k:'c',l:'BU',w:18},{k:'d',l:'Description',w:28},{k:'e',l:'Assigned',w:18},{k:'f',l:'Bdg Hrs',w:10},{k:'g',l:'Act Hrs',w:10},{k:'h',l:'Hrs Var',w:10},{k:'i',l:'Mat Bdg',w:14},{k:'j',l:'Mat Act',w:14},{k:'k',l:'Mat Var',w:14},{k:'l',l:'Status',w:12}],
+  [{k:'a',l:'JC Ref',w:12},{k:'b',l:'Job #',w:10},{k:'c',l:'BU',w:18},{k:'d',l:'Description',w:28},{k:'e',l:'Assigned',w:18},{k:'f',l:'Bdg Hrs',w:10},{k:'g',l:'Act Hrs',w:10},{k:'h',l:'Hrs Var',w:10},{k:'i',l:'Mat Bdg',m:1,w:14},{k:'j',l:'Mat Act',m:1,w:14},{k:'k',l:'Mat Var',m:1,w:14},{k:'l',l:'Status',w:12}],
   'MM_JobCards.xlsx','Job Cards');
 }
 function calcInvLive(jobRef){
@@ -8254,7 +8262,7 @@ function expFin(){
   var bu=gv('fbu');
   var f=invs.filter(function(i){return !bu||i.bu===bu;});
   xlx(f.map(function(i){var ef=invEff(i);var p=invProfit(i);var m=(+i.order_val||0)>0?Math.round(p/(+i.order_val||1)*100):0;return {a:i.inv_ref,b:i.job_ref,c:i.client,d:i.bu,e:+i.order_val||0,f:ef.mat,g:ef.lab,h:+i.overheads||0,i:p,j:m+'%',k:fd(i.invoiced_date),l:i.status};}),
-  [{k:'a',l:'Invoice Ref',w:14},{k:'b',l:'Job #',w:10},{k:'c',l:'Client',w:22},{k:'d',l:'BU',w:18},{k:'e',l:'Value',w:16},{k:'f',l:'Mat Cost',w:14},{k:'g',l:'Labour',w:14},{k:'h',l:'Overhead',w:14},{k:'i',l:'Profit',w:14},{k:'j',l:'Margin',w:10},{k:'k',l:'Date',w:13},{k:'l',l:'Status',w:12}],
+  [{k:'a',l:'Invoice Ref',w:14},{k:'b',l:'Job #',w:10},{k:'c',l:'Client',w:22},{k:'d',l:'BU',w:18},{k:'e',l:'Value',w:16,m:1},{k:'f',l:'Mat Cost',m:1,w:14},{k:'g',l:'Labour',w:14,m:1},{k:'h',l:'Overhead',m:1,w:14},{k:'i',l:'Profit',m:1,w:14},{k:'j',l:'Margin',w:10},{k:'k',l:'Date',w:13},{k:'l',l:'Status',w:12}],
   'MM_Finance.xlsx','Finance');
 }
 
@@ -8500,7 +8508,7 @@ function lrExport(){
   xlx(lrates.map(function(r){return {c:r.emp_code||'',n:r.emp_name,t:r.trade||'',b:lrBUs(r).join(', '),m:r.team||'',r:+r.rate||0,
       e:String(r.engaged_on||'').slice(0,10),s:r.active?'Active':'Inactive'};}),
     [{k:'c',l:'Employee code',w:14},{k:'n',l:'Employee name',w:28},{k:'t',l:'Trade / Role',w:24},{k:'b',l:'Business unit',w:26},{k:'m',l:'Team',w:18},
-     {k:'r',l:'Rate per hour',w:14},{k:'e',l:'Engagement date',w:16},{k:'s',l:'Status',w:10}],
+     {k:'r',l:'Rate per hour',m:1,w:14},{k:'e',l:'Engagement date',w:16},{k:'s',l:'Status',w:10}],
     'MM_Labour_Rates_'+td()+'.xlsx','Labour rates');
 }
 /* the payroll writes MM 074 and MM217; they are kept one way */
@@ -14864,7 +14872,7 @@ function paintCtlPage(){
    +'>&#8681; Pull assemblies from Fabrication Control</button>'
    +'<button class="btn btn-sm" id="paintReload">Refresh</button>'
    +'</div>'
-   +'<iframe id="paintFrame" src="paintcalc.html?v=1" title="Paint calculations"'
+   +'<iframe id="paintFrame" src="paintcalc.html?v=2" title="Paint calculations"'
    +' style="width:100%;height:calc(100vh - 215px);min-height:620px;border:1px solid '
    +'var(--border);border-radius:11px;background:#fff"></iframe>';
 }
@@ -15970,7 +15978,7 @@ function wipLinePanel(o){
     if(slip>0)notes.push('<span style="color:#44337a;font-weight:600">ETA moved +'+slip+'d</span>');
     h+='<tr><td class="mono">'+(l.seq||'')+'</td><td class="mono">'+esc(l.mm_code)+'</td>'
      +'<td>'+esc(l.descr)+'</td><td class="num">'+(+l.qty||0)+'</td>'
-     +'<td>'+esc(l.supplier)+'</td><td class="num">'+N2(lineTotal(l))+'</td>'
+     +'<td>'+esc(l.supplier)+'</td><td class="num">'+R2(lineTotal(l))+'</td>'
      +'<td class="mono">'+(l.po_no?esc(l.po_no):isCash(l)?'cash':'<span style="color:#cbd5e0">not raised</span>')+'</td>'
      +'<td class="mono">'+(l.po_date?fd(l.po_date):'<span style="color:#cbd5e0">&mdash;</span>')+'</td>'
      +'<td class="mono"'+(lateL?' style="color:#c53030;font-weight:700"':'')+'>'+fd(l.eta)
@@ -15982,9 +15990,9 @@ function wipLinePanel(o){
        +(l.inv_source==='sage'?'<span style="display:block;font-size:10px;color:#a0aec0">Sage</span>':'')
        :'<span style="color:#cbd5e0">&mdash;</span>')+'</td>'
      +'<td class="mono">'+(l.inv_date?fd(l.inv_date):'<span style="color:#cbd5e0">&mdash;</span>')+'</td>'
-     +'<td class="num mono">'+((+l.inv_value)?N2(l.inv_value):'<span style="color:#cbd5e0">&mdash;</span>')+'</td>'
+     +'<td class="num mono">'+((+l.inv_value)?R2(l.inv_value):'<span style="color:#cbd5e0">&mdash;</span>')+'</td>'
      +'<td>'+payPill(l)+'</td>'
-     +'<td class="num mono">'+((+l.outstanding)?'<span style="color:#9b1c1c;font-weight:600">'+N2(l.outstanding)+'</span>':'<span style="color:#cbd5e0">&mdash;</span>')+'</td>'
+     +'<td class="num mono">'+((+l.outstanding)?'<span style="color:#9b1c1c;font-weight:600">'+R2(l.outstanding)+'</span>':'<span style="color:#cbd5e0">&mdash;</span>')+'</td>'
      +'<td>'+pipe7(plStage(l),lateL)+'</td>'
      +'<td>'+plBadge(plStatus(l))+'</td>'
      +'<td class="ctr"><span class="badge '+(nd?'b-done':'b-lost')+'">'+nd+'</span></td>'
@@ -16684,7 +16692,7 @@ function wipBind(){
       age:wipAge(o),due:o.due||'',plan:o.planned_date||'',st:o.status,
       own:o.wip_owner||'',act:o.next_action||'',mv:wipMoved(o)};}),
       [{l:'Job #',k:'ref',w:12},{l:'Client',k:'client',w:34},{l:'BU',k:'bu',w:16},
-       {l:'Value',k:'val',w:14},{l:'Age (days)',k:'age',w:11},{l:'Due',k:'due',w:12},
+       {l:'Value',k:'val',w:14,m:1},{l:'Age (days)',k:'age',w:11},{l:'Due',k:'due',w:12},
        {l:'Planned',k:'plan',w:12},{l:'Status',k:'st',w:13},{l:'Owner',k:'own',w:14},
        {l:'Next action',k:'act',w:40},{l:'Last moved',k:'mv',w:11}],
       'MM_WIP_'+td()+'.xlsx','WIP');
@@ -17089,15 +17097,15 @@ function wipReportBuild(){
   var ageRows='';
   for(var i=0;i<4;i++){
     ageRows+='<tr><td class="d"><i class="sw" style="background:'+WIP_BCOL[i]+'"></i>'+WIP_BLBL[i]+'</td>'
-     +'<td class="c">'+bc[i]+'</td><td class="n">'+N2(bv[i])+'</td><td class="c">'+pctOf(bv[i],tot)+'%</td>'
+     +'<td class="c">'+bc[i]+'</td><td class="n">'+R2(bv[i])+'</td><td class="c">'+pctOf(bv[i],tot)+'%</td>'
      +'<td class="bar"><i style="width:'+pctOf(bv[i],tot)+'%;background:'+WIP_BCOL[i]+'"></i></td></tr>';
   }
-  ageRows+='<tr class="tot"><td class="d">Total</td><td class="c">'+L.length+'</td><td class="n">'+N2(tot)+'</td><td class="c">100%</td><td></td></tr>';
+  ageRows+='<tr class="tot"><td class="d">Total</td><td class="c">'+L.length+'</td><td class="n">'+R2(tot)+'</td><td class="c">100%</td><td></td></tr>';
 
   /* ---- BU table ---- */
   var buRows=buArr.map(function(x){
     var k=x[0],b=x[1];
-    return '<tr><td class="d">'+esc(k)+'</td><td class="c">'+b.n+'</td><td class="n">'+N2(b.v)+'</td>'
+    return '<tr><td class="d">'+esc(k)+'</td><td class="c">'+b.n+'</td><td class="n">'+R2(b.v)+'</td>'
      +'<td class="c">'+pctOf(b.v,tot)+'%</td><td class="c">'+Math.round(b.age/b.n)+'d</td>'
      +'<td class="c'+(b.late?' hi':'')+'">'+(b.late||'–')+'</td>'
      +'<td class="c'+(b.np?' hi':'')+'">'+(b.np||'–')+'</td>'
@@ -17119,7 +17127,7 @@ function wipReportBuild(){
   ].filter(function(e){return e[1]>0;});
   var excRows=exc.map(function(e){
     return '<tr><td class="d">'+e[0]+'</td><td class="c hi">'+e[1]+'</td>'
-     +'<td class="n">'+(e[2]?N2(e[2]):'–')+'</td><td class="c">'+pctOf(e[1],L.length)+'%</td>'
+     +'<td class="n">'+(e[2]?R2(e[2]):'–')+'</td><td class="c">'+pctOf(e[1],L.length)+'%</td>'
      +'<td class="d sm">'+e[3]+'</td></tr>';}).join('')
    ||'<tr><td class="d" colspan="5">No exceptions in scope.</td></tr>';
 
@@ -17131,7 +17139,7 @@ function wipReportBuild(){
       cur=k;
       var g=L.filter(function(x){return (x.bu||'Unassigned')===k;});
       det+='<tr class="g"><td colspan="11">'+esc(k)+' &nbsp;·&nbsp; '+g.length+' job'+(g.length===1?'':'s')+' &nbsp;·&nbsp; '
-        +N2(g.reduce(function(a,x){return a+(+x.order_val||0);},0))+'</td></tr>';
+        +R2(g.reduce(function(a,x){return a+(+x.order_val||0);},0))+'</td></tr>';
     }
     var fl=[];
     if(o.due&&dd(o.due)<0)fl.push('PAST DUE '+Math.abs(dd(o.due))+'d');
@@ -17142,7 +17150,7 @@ function wipReportBuild(){
     if(!(+o.order_val))fl.push('NO VALUE');
     var lines=jobLines(o.ref);
     det+='<tr><td class="m">'+esc(o.ref||'')+'</td><td class="d">'+esc(o.client||'')+'</td>'
-     +'<td class="n">'+((+o.order_val)?N2(o.order_val):'–')+'</td>'
+     +'<td class="n">'+((+o.order_val)?R2(o.order_val):'–')+'</td>'
      +'<td class="c'+(wipAge(o)>90?' hi':'')+'">'+wipAge(o)+'d</td>'
      +'<td class="m">'+(o.due?fd(o.due):'–')+'</td>'
      +'<td class="m">'+(o.planned_date?fd(o.planned_date)+(wipSlip(o)>0?' <span class="was">was '+fd(o.planned_first)+'</span>':''):'–')+'</td>'
@@ -17162,17 +17170,17 @@ function wipReportBuild(){
           var lateL=(!l.actual_delivery&&l.eta&&dd(l.eta)<0);
           return '<tr><td class="m">'+esc(l.mm_code||'')+'</td><td class="d">'+esc(l.descr||'')+'</td>'
            +'<td class="c">'+(+l.qty||0)+'</td><td class="d">'+esc(l.supplier||'')+'</td>'
-           +'<td class="n">'+N2(lineTotal(l))+'</td>'
+           +'<td class="n">'+R2(lineTotal(l))+'</td>'
            +'<td class="m">'+(l.po_no?esc(l.po_no):'–')+'</td>'
            +'<td class="m">'+(l.po_date?fd(l.po_date):'–')+'</td>'
            +'<td class="m'+(lateL?' hi':'')+'">'+(l.eta?fd(l.eta):'–')+'</td>'
            +'<td class="m">'+(l.actual_delivery?'<b>'+fd(l.actual_delivery)+'</b>':'–')+'</td>'
            +'<td class="m">'+(l.inv_no?esc(l.inv_no):'–')+'</td>'
            +'<td class="m">'+(l.inv_date?fd(l.inv_date):'–')+'</td>'
-           +'<td class="n">'+((+l.inv_value)?N2(l.inv_value):'–')+'</td>'
+           +'<td class="n">'+((+l.inv_value)?R2(l.inv_value):'–')+'</td>'
            +'<td class="m">'+(l.pay_date?'<b class="ok">'+fd(l.pay_date)+'</b>':'<span class="hi">unpaid</span>')+'</td>'
            +'<td class="c">'+plStatus(l)+'</td></tr>';}).join('')
-       +'<tr class="itot"><td colspan="4">'+lines.length+' line'+(lines.length===1?'':'s')+' committed</td><td class="n">'+N2(lt)+'</td>'
+       +'<tr class="itot"><td colspan="4">'+lines.length+' line'+(lines.length===1?'':'s')+' committed</td><td class="n">'+R2(lt)+'</td>'
        +'<td colspan="9">'+lines.filter(function(l){return l.actual_delivery;}).length+' delivered · '
        +lines.filter(function(l){return l.pay_date;}).length+' paid</td></tr>'
        +'</tbody></table></td></tr>';
@@ -17301,20 +17309,20 @@ function wipReportBuild(){
   +'<table><thead><tr><th class="dh">Client side</th><th class="nh">Value excl.</th>'
   +'<th class="dh">Supplier side</th><th class="nh">Value excl.</th>'
   +'<th class="dh">Procurement progress</th><th class="ch">Lines</th></tr></thead><tbody>'
-  +'<tr><td class="d">Order value in scope</td><td class="n">'+N2(fin.ov)+'</td>'
-  +'<td class="d">Committed on orders</td><td class="n">'+N2(fin.comm)+'</td>'
+  +'<tr><td class="d">Order value in scope</td><td class="n">'+R2(fin.ov)+'</td>'
+  +'<td class="d">Committed on orders</td><td class="n">'+R2(fin.comm)+'</td>'
   +'<td class="d">Captured</td><td class="c">'+pc.n+'</td></tr>'
-  +'<tr><td class="d">Invoiced to client</td><td class="n">'+N2(fin.inv)+'</td>'
-  +'<td class="d">Supplier invoices received</td><td class="n">'+N2(fin.sinv)+'</td>'
+  +'<tr><td class="d">Invoiced to client</td><td class="n">'+R2(fin.inv)+'</td>'
+  +'<td class="d">Supplier invoices received</td><td class="n">'+R2(fin.sinv)+'</td>'
   +'<td class="d">PO raised</td><td class="c">'+pc.po+'</td></tr>'
-  +'<tr><td class="d">Still to invoice</td><td class="n'+((fin.ov-fin.inv)>0?' hi':'')+'">'+N2(fin.ov-fin.inv)+'</td>'
-  +'<td class="d">Paid to suppliers</td><td class="n">'+N2(fin.spaid)+'</td>'
+  +'<tr><td class="d">Still to invoice</td><td class="n'+((fin.ov-fin.inv)>0?' hi':'')+'">'+R2(fin.ov-fin.inv)+'</td>'
+  +'<td class="d">Paid to suppliers</td><td class="n">'+R2(fin.spaid)+'</td>'
   +'<td class="d">Delivered</td><td class="c">'+pc.del+'</td></tr>'
-  +'<tr><td class="d">Received from client</td><td class="n">'+N2(fin.rec)+'</td>'
-  +'<td class="d">Payable to suppliers</td><td class="n'+((fin.sinv-fin.spaid)>0?' hi':'')+'">'+N2(fin.sinv-fin.spaid)+'</td>'
+  +'<tr><td class="d">Received from client</td><td class="n">'+R2(fin.rec)+'</td>'
+  +'<td class="d">Payable to suppliers</td><td class="n'+((fin.sinv-fin.spaid)>0?' hi':'')+'">'+R2(fin.sinv-fin.spaid)+'</td>'
   +'<td class="d">Invoiced by supplier</td><td class="c">'+pc.inv+'</td></tr>'
-  +'<tr class="tot"><td class="d">With debtors</td><td class="n">'+N2(fin.inv-fin.rec)+'</td>'
-  +'<td class="d">Of which overdue</td><td class="n'+(fin.odv>0?' hi':'')+'">'+N2(fin.odv)+'</td>'
+  +'<tr class="tot"><td class="d">With debtors</td><td class="n">'+R2(fin.inv-fin.rec)+'</td>'
+  +'<td class="d">Of which overdue</td><td class="n'+(fin.odv>0?' hi':'')+'">'+R2(fin.odv)+'</td>'
   +'<td class="d">Paid</td><td class="c">'+pc.paid+'</td></tr>'
   +'</tbody></table>'
   +'<div class="note">Client side is invoice based, except Projects which are certificate based. '
@@ -17358,7 +17366,7 @@ function printWIP(){
       cur=k;
       var g=L.filter(function(x){return (x.bu||'Unassigned')===k;});
       rows+='<tr class="g"><td colspan="10">'+esc(k)+' &nbsp;·&nbsp; '+g.length+' job'+(g.length===1?'':'s')+' &nbsp;·&nbsp; '
-       +N2(g.reduce(function(a,x){return a+(+x.order_val||0);},0))+'</td></tr>';
+       +R2(g.reduce(function(a,x){return a+(+x.order_val||0);},0))+'</td></tr>';
     }
     var fl=[];
     if(o.due&&dd(o.due)<0)fl.push('PAST DUE '+Math.abs(dd(o.due))+'d');
@@ -17367,7 +17375,7 @@ function printWIP(){
     if(wipMoved(o)>=30)fl.push('STALLED');
     if(!o.due)fl.push('NO DUE');
     rows+='<tr><td class="m">'+esc(o.ref||'')+'</td><td class="d">'+esc(o.client||'')+'</td>'
-     +'<td class="n">'+((+o.order_val)?N2(o.order_val):'–')+'</td>'
+     +'<td class="n">'+((+o.order_val)?R2(o.order_val):'–')+'</td>'
      +'<td class="c'+(wipAge(o)>90?' hi':'')+'">'+wipAge(o)+'d</td>'
      +'<td class="m">'+(o.due?fd(o.due):'–')+'</td>'
      +'<td class="m">'+(o.planned_date?fd(o.planned_date):'–')+'</td>'
@@ -19528,7 +19536,7 @@ function euPrint(id){
     if(wipMoved(o)>=30)tags.push('STALLED '+wipMoved(o)+'d');
     if(!o.next_action)tags.push('NO ACTION');
     return '<tr><td class="m">'+esc(o.ref||'')+'</td><td class="d">'+esc(o.client||'')+'</td>'
-     +'<td class="n">'+((+o.order_val)?N2(o.order_val):'–')+'</td>'
+     +'<td class="n">'+((+o.order_val)?R2(o.order_val):'–')+'</td>'
      +'<td class="c'+(wipAge(o)>90?' hi':'')+'">'+wipAge(o)+'d</td>'
      +'<td class="m">'+(o.due?fd(o.due):'–')+'</td>'
      +'<td class="m">'+(o.planned_date?fd(o.planned_date):'–')+'</td>'
@@ -20116,7 +20124,7 @@ function fCat(){
      +'<td>'+esc(c.element)+'</td><td class="mono">'+esc(c.gl_code)+'</td><td class="mono">'+esc(c.uom)+'</td>'
      +'<td class="num">'+(c.kg_per_unit!=null?N2(c.kg_per_unit):'')+'</td>'
      +'<td class="num">'+(c.m2_per_unit!=null?N2(c.m2_per_unit):'')+'</td>'
-     +'<td class="num" style="background:#eef6fb;font-weight:600">'+(p?N2(p.p):'<span style="color:#cbd5e0">—</span>')+'</td>'
+     +'<td class="num" style="background:#eef6fb;font-weight:600">'+(p?R2(p.p):'<span style="color:#cbd5e0">—</span>')+'</td>'
      +'<td>'+(lastSup[k]?esc(lastSup[k]):'<span style="color:#cbd5e0">—</span>')+'</td>'
      +'<td class="ctr mono">'+(buys[k]||0)+'</td>'
      +'<td><button class="btn-g catE" data-id="'+c.id+'">&#9998;</button></td></tr>';
@@ -20354,7 +20362,7 @@ function supBind(){
       k:s.verification_status,l:supSpend(s.name)};}),
       [{l:'Supplier',k:'a',w:34},{l:'Active',k:'b',w:8},{l:'Terms',k:'c',w:12},{l:'Days',k:'d',w:7},
        {l:'City',k:'e',w:18},{l:'Contact',k:'f',w:20},{l:'Phone',k:'g',w:16},{l:'Email',k:'h',w:26},
-       {l:'Category',k:'i',w:30},{l:'Risk',k:'j',w:14},{l:'Verification',k:'k',w:26},{l:'Spend',k:'l',w:14}],
+       {l:'Category',k:'i',w:30},{l:'Risk',k:'j',w:14},{l:'Verification',k:'k',w:26},{l:'Spend',m:1,k:'l',w:14}],
       'MM_Suppliers_'+td()+'.xlsx','Suppliers');});
 }
 function oSupplier(id){
@@ -21513,10 +21521,10 @@ function rCostPane(){
     });
     var pk=q.filter(function(x){return x.s===l.picked;})[0],up=pk?+pk.p:null;
     var lt=up!=null?up*(+l.qty||0):null;
-    h+='<td class="num" style="background:#eef6fb;font-weight:600">'+(up!=null?N2(up):'<span style="color:#cbd5e0">—</span>')+'</td>'
-     +'<td class="num" style="background:#eef6fb;font-weight:600">'+(lt!=null?N2(lt):'<span style="color:#cbd5e0">—</span>')+'</td>'
-     +'<td class="num" style="background:#fffdf5;color:#7c5c1e">'+(up!=null?N2(up/lineMK(l,sh)):'')+'</td>'
-     +'<td class="num" style="background:#fffdf5;color:#7c5c1e">'+(lt!=null?N2(lt/lineMK(l,sh)):'')+'</td>'
+    h+='<td class="num" style="background:#eef6fb;font-weight:600">'+(up!=null?R2(up):'<span style="color:#cbd5e0">—</span>')+'</td>'
+     +'<td class="num" style="background:#eef6fb;font-weight:600">'+(lt!=null?R2(lt):'<span style="color:#cbd5e0">—</span>')+'</td>'
+     +'<td class="num" style="background:#fffdf5;color:#7c5c1e">'+(up!=null?R2(up/lineMK(l,sh)):'')+'</td>'
+     +'<td class="num" style="background:#fffdf5;color:#7c5c1e">'+(lt!=null?R2(lt/lineMK(l,sh)):'')+'</td>'
      +'<td style="padding:0;background:#fffdf5;min-width:66px">'
        +'<input class="csMkL" data-id="'+l.id+'" value="'+(l.markup?(+l.markup):'')+'" placeholder="'+MK+'" title="Leave blank to follow the sheet divisor of '+MK+'" '
        +'style="width:100%;border:1px solid transparent;background:none;font-family:var(--mono);font-size:11px;padding:3px 5px;text-align:center;border-radius:4px;'
@@ -21527,9 +21535,9 @@ function rCostPane(){
   });
   if(!CL.length)h+='<tr><td colspan="'+(7+SUP.length*2)+'" class="empty">No items yet — use + Item</td></tr>';
   h+='<tr style="background:#fafbfc;font-weight:600"><td colspan="2" class="num" style="border-top:2px solid var(--border)">Totals if all from one supplier &rarr;</td>';
-  SUP.forEach(function(s,i){h+='<td class="num" style="border-top:2px solid var(--border);border-left:2px solid var(--border)">'+(suptot[i]?N2(suptot[i]):'')+'</td><td style="border-top:2px solid var(--border)"></td>';});
-  h+='<td style="border-top:2px solid var(--border)"></td><td class="num" style="border-top:2px solid var(--border);background:#eef6fb">'+N2(cost)+'</td>'
-   +'<td style="border-top:2px solid var(--border)"></td><td class="num" style="border-top:2px solid var(--border);background:#fffdf5">'+N2(sell)+'</td>'
+  SUP.forEach(function(s,i){h+='<td class="num" style="border-top:2px solid var(--border);border-left:2px solid var(--border)">'+(suptot[i]?R2(suptot[i]):'')+'</td><td style="border-top:2px solid var(--border)"></td>';});
+  h+='<td style="border-top:2px solid var(--border)"></td><td class="num" style="border-top:2px solid var(--border);background:#eef6fb">'+R2(cost)+'</td>'
+   +'<td style="border-top:2px solid var(--border)"></td><td class="num" style="border-top:2px solid var(--border);background:#fffdf5">'+R2(sell)+'</td>'
    +'<td style="border-top:2px solid var(--border)"></td></tr>';
   h+='</tbody></table></div>';
 
@@ -21577,9 +21585,9 @@ function rCostPane(){
          +'<td>'+esc(x.status)+'</td>'
          +'<td class="mono">'+(x.submitted_at?fd(String(x.submitted_at).split('T')[0]):'—')+'</td>'
          +'<td>'+esc(x.prepared_by)+'</td>'
-         +'<td class="num">'+N2(x.total_cost)+'</td><td class="num">'+N2(x.total_sell)+'</td>'
+         +'<td class="num">'+R2(x.total_cost)+'</td><td class="num">'+R2(x.total_sell)+'</td>'
          +'<td class="num">'+m+'</td>'
-         +'<td class="num" style="color:#276749">'+(+x.total_saving?N2(x.total_saving):'—')+'</td>'
+         +'<td class="num" style="color:#276749">'+(+x.total_saving?R2(x.total_saving):'—')+'</td>'
          +'<td><button class="btn btn-sm csOpen" data-id="'+x.id+'">Open</button> '
          +'<button class="btn btn-sm csPdfRow" data-id="'+x.id+'">PDF</button></td></tr>';}).join('')
      +'</tbody></table></div></div>';
@@ -21833,7 +21841,7 @@ function catPicker(cb){
        +(c.spec?'<div class="mono" style="font-size:10px;color:#8A94A0">'+esc(c.spec)+'</div>':'')
        +'</td>'
        +'<td style="padding:8px 11px;text-align:right;white-space:nowrap;vertical-align:top">'
-       +(lp?'<div class="dnum" style="font-weight:600;color:#16293B">'+N2(lp.p)+'</div>'
+       +(lp?'<div class="dnum" style="font-weight:600;color:#16293B">'+R2(lp.p)+'</div>'
             +'<div style="font-size:10px;color:#8A94A0;max-width:150px;overflow:hidden;'
             +'text-overflow:ellipsis">'+esc(lp.s)+'</div>'
           :'<span style="font-size:11px;color:#B8C0C8">not bought yet</span>')
@@ -21892,7 +21900,7 @@ function rLedgerPane(){
        +(l.mm_code?esc(l.mm_code):'open')+'</span></td>'
      +'<td>'+esc(l.descr)+'</td><td class="num">'+(+l.qty||0)+'</td>'
      +'<td>'+esc(l.supplier)+'</td><td class="mono">'+esc(l.quote_ref)+'</td>'
-     +'<td class="num">'+N2(l.unit_price)+'</td><td class="num" style="font-weight:600">'+N2(lineTotal(l))+'</td>'
+     +'<td class="num">'+R2(l.unit_price)+'</td><td class="num" style="font-weight:600">'+R2(lineTotal(l))+'</td>'
      +'<td class="mono">'+(l.po_no?esc(l.po_no):isCash(l)?'<span class="badge b-done">cash slip</span>':'<span style="color:#cbd5e0">to capture</span>')+'</td>'
      +'<td class="mono">'+fd(l.po_date)+'</td>'
      +'<td class="mono"'+(late?' style="color:#c53030;font-weight:600"':'')+'>'+fd(l.eta)+'</td>'
@@ -21902,7 +21910,7 @@ function rLedgerPane(){
   });
   if(!L.length)h+='<tr><td colspan="15" class="empty">No procurement lines yet — use + Add line</td></tr>';
   else h+='<tr style="background:#fafbfc;font-weight:600"><td colspan="7" class="num" style="border-top:2px solid var(--border)">Committed on this job &rarr;</td>'
-   +'<td class="num" style="border-top:2px solid var(--border)">'+N2(tot)+'</td><td colspan="7" style="border-top:2px solid var(--border)"></td></tr>';
+   +'<td class="num" style="border-top:2px solid var(--border)">'+R2(tot)+'</td><td colspan="7" style="border-top:2px solid var(--border)"></td></tr>';
   h+='</tbody></table></div>'
    +'<div class="hint" style="font-size:11px;color:var(--muted);padding:9px 16px;background:#fcfcfd;border-top:1px solid var(--border);line-height:1.5">'
    +'<b>Stage bar:</b> Quote · IR · PO · Cert · Delivery · Invoice · Payment. Click the <b>material code</b> (or anywhere on the line) to open the capture drawer and scan documents against each stage. '
@@ -21928,8 +21936,8 @@ function ledgerBind(){
       f:l.quote_ref,g:+l.unit_price||0,h:lineTotal(l),i:l.po_no,j:l.po_date||'',k:l.eta||'',
       l:l.actual_delivery||'',m:plStatus(l)};}),
       [{l:'#',k:'a',w:5},{l:'Code',k:'b',w:16},{l:'Description',k:'c',w:44},{l:'Qty',k:'d',w:8},
-       {l:'Supplier',k:'e',w:28},{l:'Quote Ref',k:'f',w:16},{l:'Unit Price',k:'g',w:13},
-       {l:'Line Total',k:'h',w:14},{l:'PO No',k:'i',w:13},{l:'PO Date',k:'j',w:12},
+       {l:'Supplier',k:'e',w:28},{l:'Quote Ref',k:'f',w:16},{l:'Unit Price',m:1,k:'g',w:13},
+       {l:'Line Total',m:1,k:'h',w:14},{l:'PO No',k:'i',w:13},{l:'PO Date',k:'j',w:12},
        {l:'ETA',k:'k',w:12},{l:'Actual',k:'l',w:12},{l:'Status',k:'m',w:13}],
       'MM_Procurement_'+curJob+'.xlsx','Lines');});
 }
@@ -22440,9 +22448,9 @@ function rCostRecord(){
        +'<td style="font-size:11px">'+esc(x.prepared_by||'')
          +'<span style="display:block;font-size:10px;color:var(--muted)">'+fd(x.submitted_at||x.created_at)+'</span></td>'
        +'<td class="ctr">'+((x.suppliers||[]).length)+'</td>'
-       +'<td class="num mono">'+N2(cost)+'</td><td class="num mono">'+N2(sell)+'</td>'
+       +'<td class="num mono">'+R2(cost)+'</td><td class="num mono">'+R2(sell)+'</td>'
        +'<td class="num mono"'+(mg<15?' style="color:#c53030;font-weight:600"':'')+'>'+mg+'%</td>'
-       +'<td class="num mono">'+((+x.total_saving)?N2(x.total_saving):'\u2013')+'</td>'
+       +'<td class="num mono">'+((+x.total_saving)?R2(x.total_saving):'\u2013')+'</td>'
        +'<td style="white-space:nowrap"><button class="btn-g csPdfP" data-id="'+x.id+'" title="Print or save as PDF">&#9113;</button> '
        +'<button class="btn-g csXlP" data-id="'+x.id+'" title="Export to Excel">&#8681;</button></td></tr>';}).join('')
    +'</tbody></table></div>'
@@ -22580,18 +22588,18 @@ function printCosting(sheetId){
       var c=q.filter(function(x){return x.s===si;})[0],v=c?+c.p:null;
       if(v==null){cells+='<td class="e">&ndash;</td>';return;}
       suptot[si]+=v*(+l.qty||0);
-      cells+='<td'+(v===lo&&vals.length>1?' class="win"':'')+'>'+N2(v)+(l.picked===si?' &#9679;':'')+'</td>';});
+      cells+='<td'+(v===lo&&vals.length>1?' class="win"':'')+'>'+R2(v)+(l.picked===si?' &#9679;':'')+'</td>';});
     var pk=q.filter(function(x){return x.s===l.picked;})[0],up=pk?+pk.p:null;
     var lt=up!=null?up*(+l.qty||0):null;
     if(up!=null){cost+=lt;sell+=lt/lineMK(l,sh);if(hi!=null)sav+=(hi-up)*(+l.qty||0);}
     return '<tr><td class="d">'+esc(l.descr)+'</td><td class="c">'+(+l.qty||0)+'</td>'+cells
-     +'<td class="k">'+(up!=null?N2(up):'')+'</td><td class="k">'+(lt!=null?N2(lt):'')+'</td>'
-     +'<td class="s">'+(up!=null?N2(up/lineMK(l,sh)):'')+'</td><td class="s">'+(lt!=null?N2(lt/lineMK(l,sh)):'')+'</td>'
+     +'<td class="k">'+(up!=null?R2(up):'')+'</td><td class="k">'+(lt!=null?R2(lt):'')+'</td>'
+     +'<td class="s">'+(up!=null?R2(up/lineMK(l,sh)):'')+'</td><td class="s">'+(lt!=null?R2(lt/lineMK(l,sh)):'')+'</td>'
      +'<td class="s" style="font-size:6pt">'+Math.round((1-lineMK(l,sh))*100)+'%</td></tr>';
   }).join('');
   var foot='<tr class="tot"><td colspan="2">Totals if all from one supplier &rarr;</td>'
-   +SUP.map(function(s,i){return '<td>'+(suptot[i]?N2(suptot[i]):'')+'</td>';}).join('')
-   +'<td class="k"></td><td class="k">'+N2(cost)+'</td><td class="s"></td><td class="s">'+N2(sell)+'</td></tr>';
+   +SUP.map(function(s,i){return '<td>'+(suptot[i]?R2(suptot[i]):'')+'</td>';}).join('')
+   +'<td class="k"></td><td class="k">'+R2(cost)+'</td><td class="s"></td><td class="s">'+R2(sell)+'</td></tr>';
   var prof=sell-cost,marg=sell>0?prof/sell*100:0;
   var suphd=SUP.map(function(s){return '<th class="sg"><div class="sn">'+esc(s.n)+'</div>'
     +'<div class="sr">'+(s.ref?esc(s.ref):'no ref')+(s.date?' · '+fd(s.date):'')+'</div></th>';}).join('');
@@ -22663,9 +22671,9 @@ function exportCosting(sheetId){
   if(!sh)return;
   var SUP=sh.suppliers||[],CL=sheetLines(sh.id),MK=+sh.markup||0.8;
   var cols=[{l:'Description',k:'d',w:44},{l:'Qty',k:'q',w:7}];
-  SUP.forEach(function(s,i){cols.push({l:s.n,k:'s'+i,w:14});});
-  cols.push({l:'MM Cost /item',k:'ci',w:14},{l:'MM Total Cost',k:'ct',w:15},
-            {l:'Selling /item',k:'si',w:14},{l:'Selling Total',k:'st',w:15},
+  SUP.forEach(function(s,i){cols.push({l:s.n,k:'s'+i,w:14,m:1});});
+  cols.push({l:'MM Cost /item',m:1,k:'ci',w:14},{l:'MM Total Cost',m:1,k:'ct',w:15},
+            {l:'Selling /item',m:1,k:'si',w:14},{l:'Selling Total',m:1,k:'st',w:15},
             {l:'Margin',k:'mg',w:9,f:'0%'});
   var rows=CL.map(function(l){
     var r={d:l.descr,q:+l.qty||0},q=l.quotes||[];
@@ -22930,10 +22938,10 @@ function wipFinanceBlock(o){
        +'<td class="mono">'+fd(c.invoice_date||c.date_submitted)+'</td>'
        +'<td class="mono"'+(late?' style="color:#c53030;font-weight:700"':'')+'>'+fd(c.due_date)
          +(late?' <span style="font-size:10px">('+Math.abs(dd(c.due_date))+'d late)</span>':'')+'</td>'
-       +'<td class="num">'+N2(v)+'</td>'
+       +'<td class="num">'+R2(v)+'</td>'
        +'<td class="mono">'+(c.date_paid?fd(c.date_paid):'<span style="color:#cbd5e0">&mdash;</span>')+'</td>'
-       +'<td class="num">'+(paid?N2(paid):'<span style="color:#cbd5e0">&mdash;</span>')+'</td>'
-       +'<td class="num"'+(out>0.5?' style="color:#c53030;font-weight:600"':'')+'>'+(out>0.5?N2(out):'&mdash;')+'</td>'
+       +'<td class="num">'+(paid?R2(paid):'<span style="color:#cbd5e0">&mdash;</span>')+'</td>'
+       +'<td class="num"'+(out>0.5?' style="color:#c53030;font-weight:600"':'')+'>'+(out>0.5?R2(out):'&mdash;')+'</td>'
        +'<td>'+jcBadge(c)+'</td>'
        +'<td style="font-size:11px;color:#4a5568">'+esc(c.notes)+'</td>'
        +'<td><button class="btn-g finEdit" data-id="'+c.id+'">&#9998;</button></td></tr>';
@@ -23162,8 +23170,8 @@ function sagePreview(){
      +fresh.slice(0,40).map(function(r){
         return '<tr><td class="mono">'+esc(r.job_ref)+'</td><td class="mono">'+esc(r.po_no)+'</td>'
          +'<td class="mono">'+fd(r.po_date)+'</td><td>'+esc(r.supplier)+'</td><td>'+esc(r.descr)+'</td>'
-         +'<td class="num">'+r.qty+'</td><td class="num">'+N2(r.unit_price)+'</td>'
-         +'<td class="num">'+N2(r.unit_price*r.qty)+'</td></tr>';}).join('')
+         +'<td class="num">'+r.qty+'</td><td class="num">'+R2(r.unit_price)+'</td>'
+         +'<td class="num">'+R2(r.unit_price*r.qty)+'</td></tr>';}).join('')
      +'</tbody></table></div>':'<div style="font-size:12px;color:var(--muted)">Nothing new to import with the current mapping.</div>')
    +(p.unmatched.length?'<div style="background:#fffbeb;border:1px solid #fcd34d;color:#92400e;border-radius:8px;padding:9px 12px;font-size:11px;margin-top:10px;line-height:1.55">'
      +'<b>'+p.unmatched.length+' POs carry no MM number that matches an order.</b> They are skipped. Examples: '
@@ -23641,7 +23649,7 @@ function sageMatchBlock(){
      +'<td class="mono" style="font-size:11px">'+esc(x.inv||'')+'</td>'
      +'<td style="font-size:11px">'+esc(x.sup||'')+'</td>'
      +'<td class="mono" style="font-size:11px">'+(x.dt?fd(x.dt):'&mdash;')+'</td>'
-     +'<td class="num mono" style="font-size:11px">'+(x.val?N2(x.val):'&mdash;')+'</td>'
+     +'<td class="num mono" style="font-size:11px">'+(x.val?R2(x.val):'&mdash;')+'</td>'
      +'<td>'+confPill(conf)+(x.m&&x.m.ambiguous?'<span style="display:block;font-size:10px;color:#C0392B;font-weight:600">two look alike</span>':'')+'</td>'
      +'<td><select class="sgiSel" data-ri="'+x.ri+'" style="font-size:11px;padding:4px 6px;border:1px solid var(--border);border-radius:5px;max-width:340px">'
        +opts.join('')+'</select>'
@@ -23709,7 +23717,7 @@ function sageInvPreview(){
            +(p2.was?'<div style="color:#7B341E;margin-top:2px">'+Object.keys(p2.was).map(function(k){
                var wv=p2.was[k],nv=p2.body[k];
                var f2=function(x){return (k==='inv_value'||k==='pay_amount'||k==='outstanding')
-                 ?(x?N2(x):'0.00'):(x?fd(x):'\u2014');};
+                 ?R2(x||0):(x?fd(x):'\u2014');};
                return k.replace(/_/g,' ')+' '+f2(wv)+' \u2192 <b>'+f2(nv)+'</b>';}).join('<br>')+'</div>':'')
            +'</td></tr>';}).join('')
      +'</tbody></table></div>'

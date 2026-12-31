@@ -387,6 +387,15 @@ tr:hover td{background:#f8fafc}
   .dbu{font-size:11px!important;padding:4px 9px!important;min-height:26px!important}
   .hdr-logo{height:26px}
 }
+/* v125 - a box that takes money shows the rand sign. It is painted behind the
+   figure, so what is typed and saved is still only the number. */
+#bepRev,#bepFix,#bepVar,#oe_amt,#pPa,#clPa,#pjBud,#pjVal,#siCost,#siVal,#mSa,#eIv,#iVal,#clVal,#clCert,#mOlb,#sjLB,#wOlb,#iLab,#eIl,#mJmb,#mOmb,#sjMB,#wOmb,#iMat,#eIm,#wOv,#mOv,#mLv,#mLRr,#slTot,#slVat,#iST,#sjVal,#pInvv,#oaAmt,#pOv,#pUp,#dupUp,#bud_revenue,#bud_material,#bud_labour,#bud_opex,#lpCkg,#lpCton,#lpCtot,#clRet,#iOH,#mOeo,#mOev,#mJma,#eIo,#dupTot,.slV,.zar,.csP,.budIn{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='16'%3E%3Ctext x='0' y='12.5' font-family='Arial,sans-serif' font-size='12' fill='%2364748B'%3ER%3C/text%3E%3C/svg%3E")!important;background-repeat:no-repeat!important;background-position:9px center!important}
+#bepRev,#bepFix,#bepVar,#oe_amt,#pPa,#clPa,#pjBud,#pjVal,#siCost,#siVal,#mSa,#eIv,#iVal,#clVal,#clCert,#mOlb,#sjLB,#wOlb,#iLab,#eIl,#mJmb,#mOmb,#sjMB,#wOmb,#iMat,#eIm,#wOv,#mOv,#mLv,#mLRr,#slTot,#slVat,#iST,#sjVal,#pInvv,#oaAmt,#pOv,#pUp,#dupUp,#bud_revenue,#bud_material,#bud_labour,#bud_opex,#lpCkg,#lpCton,#lpCtot,#clRet,#iOH,#mOeo,#mOev,#mJma,#eIo,#dupTot,.slV,.zar{padding-left:26px!important}
+.csP,.budIn{background-position:3px center!important;padding-left:15px!important}
+/* the estimator's cost, price and rate boxes. A rate in % is left alone */
+#estRoot input:is([data-f="cost"],[data-f="qrate"],[data-f="cov"],[data-pk],[data-pb],[data-wflim],[aria-label="Cost"],[aria-label="Unit cost"],[placeholder^="repair cost R"],#rfqTr,#mnC,[data-rf="proc"],[data-rf="lo"],[data-rf="hi"],[data-rf="kw"]),
+#estRoot tr:not(:has(input[data-rf="u"]:is([value*="%"],[value="h"],[value^="h/"],[value="×"],[value=""]))) input[data-rf="v"],
+.mat-cost{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='16'%3E%3Ctext x='0' y='12.5' font-family='Arial,sans-serif' font-size='12' fill='%238FA3B8'%3ER%3C/text%3E%3C/svg%3E")!important;background-repeat:no-repeat!important;background-position:6px center!important;padding-left:20px!important}
 </style>
 </head>
 <body>
@@ -456,7 +465,7 @@ tr:hover td{background:#f8fafc}
   </div>
 </div>
 </div>
-<script src="app.js?v=124"></script>
+<script src="app.js?v=125"></script>
 <script src="estimator.js?v=32"></script>
 <script src="activity.js?v=4"></script>
 <script src="qc.js?v=5"></script>
