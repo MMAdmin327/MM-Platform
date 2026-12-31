@@ -1789,7 +1789,7 @@ function budCell(b,line){
 }
 function budSpent(bu,period,line){
   if(line==='labour')return labourCostIn(bu,period);
-  if(line==='opex')return isCorp(bu)?committedIn(bu,period):0;
+  if(line==='opex')return isCorp(bu)?committedIn(bu,period):runningIn(bu,period);
   return committedIn(bu,period);
 }
 function budFor(bu,period,line){
@@ -1811,7 +1811,7 @@ function budYear(bu,fy,line){
 function committedIndex(){
   var m=mx();
   if(m.budCommit)return m.budCommit;
-  var C={};
+  var C={},G={};
   plines.forEach(function(l){
     var amt=num(l.inv_value)>0?num(l.inv_value):lineTotal(l);
     if(!(amt>0))return;
@@ -1821,17 +1821,23 @@ function committedIndex(){
     var bu=l.bu||(findOrder(l.job_ref)||{}).bu||'';
     if(!bu)return;
     var k=normBU(bu)+'|'+per;
+    /* a general purchase is what the unit costs to run, not its material */
+    if(isRunning(l)){G[k]=(G[k]||0)+amt;return;}
     if(!C[k])C[k]={amount:0,lines:0,jobs:{}};
     C[k].amount+=amt;C[k].lines++;
     if(l.job_ref)C[k].jobs[normRef(l.job_ref)]=1;
   });
-  m.budCommit=C;
+  m.budCommit=C;m.budRun=G;
   return C;
 }
 function committedIn(bu,period){
   var c=committedIndex()[normBU(bu)+'|'+period];
   return c?c.amount:0;
 }
+/* a cash slip on a unit itself: no MM number, and not stock. Corporate is
+   left out because its whole cost already sits on one line */
+function isRunning(l){return isCash(l)&&!l.job_ref&&normBU(l.bu)!=='STOCK'&&!isCorp(l.bu);}
+function runningIn(bu,period){committedIndex();return mx().budRun[normBU(bu)+'|'+period]||0;}
 function committedYear(bu,fy){
   var t=0,C=committedIndex(),pre=normBU(bu)+'|'+fy+'-';
   Object.keys(C).forEach(function(k){if(k.indexOf(pre)===0)t+=C[k].amount;});
@@ -2270,7 +2276,11 @@ function rBudget(){
 
   /* ── the year in one line ── */
   /* trading units on their own; Corporate has its own figure beside them */
-  var UN=BUS.filter(function(b){return !isCorp(b);});
+  /* only those with a budget or orders in this year: a unit budgeted in one
+     year alone does not stand empty in the next */
+  var inFYb={};bud.forEach(function(b){if(+b.fy===+FY)inFYb[normBU(b.bu)]=1;});
+  var UN=BUS.filter(function(b){return !isCorp(b)&&(inFYb[normBU(b)]||committedYear(b,FY)>0);});
+  if(!UN.length)UN=BUS.filter(function(b){return !isCorp(b);});
   var tRev=0,tMat=0,tLab=0,cMat=0,cLab=0,tCorp=budYear(CORP,FY,'opex'),cCorp=0,lCorp=budYear(CORP,FY,'labour');
   MS.forEach(function(p){cCorp+=budSpent(CORP,p,'opex');});
   UN.forEach(function(b){
@@ -2302,6 +2312,10 @@ function rBudget(){
   /* Corporate only has the one line, and it is always offered there so a
      figure can be typed in without an import */
   var GR=(budLineView==='opex'||budLineView==='labour')?UN.concat([CORP]):UN;
+  var neg=UN.filter(function(b){return MS.some(function(p){return budFor(b,p,'material')<0;});});
+  if(neg.length&&!archived)
+    h+='<div style="background:#FFF5F5;border-left:3px solid #C0392B;border-radius:0 7px 7px 0;padding:10px 14px;font-size:12px;color:#9b1c1c;margin-bottom:13px">'
+     +'<b>'+esc(neg.join(', '))+(neg.length===1?' has':' have')+' a negative material budget.</b> It came from a budget whose labour is not part of cost of sales, so labour was taken off material by mistake. Import that year\u2019s workbook again to correct it.</div>';
   if(tCorp>0&&!lCorp&&!archived)
     h+='<div style="background:#fffbeb;border-left:3px solid #C8891A;border-radius:0 7px 7px 0;padding:10px 14px;font-size:12px;color:#7a5b1e;margin-bottom:13px">'
      +'<b>Corporate has no labour budget for '+FY+'.</b> If its labour is still inside the corporate cost, import the workbook again and it will be split.</div>';
@@ -2321,24 +2335,24 @@ function rBudget(){
       +(cur?'this month':'')+'</span></th>';}).join('')
    +'<th class="num" style="min-width:96px">Year</th></tr></thead><tbody>';
 
-  /* what a unit actually spends on running costs is not captured here, so
-     no percentage is shown against it. Corporate's is. */
-  var noUse=function(b){return budLineView==='revenue'||(budLineView==='opex'&&!isCorp(b));};
+  /* of a unit's running costs only the cash slips are captured here, so a
+     percentage is shown only in a month that has some */
+  var noUse=function(b,p){return budLineView==='revenue'||(budLineView==='opex'&&!isCorp(b)&&!runningIn(b,p));};
   GR.forEach(function(b){
     h+='<tr><td style="font-weight:600">'+esc(b)+'</td>';
     MS.forEach(function(p){
       var st=budState(b,p,budLineView);
       var cur=(p===nowP);
-      var cell=st.budget>0?budN(st.budget):'<span style="color:#cbd5e0">&mdash;</span>';
+      var cell=st.budget>0?budN(st.budget):st.budget<0?'<span style="color:#C0392B;font-weight:700">'+budN(st.budget)+'</span>':'<span style="color:#cbd5e0">&mdash;</span>';
       h+='<td class="num'+(edit&&!archived?' budCell':'')+'" '
        +(edit&&!archived?'data-bu="'+esc(b)+'" data-per="'+p+'" data-line="'+budLineView
           +'" data-val="'+num(st.budget)+'" tabindex="0" style="cursor:text;'
           :'style="')
        +(cur?'background:#eef4fa;':'')+'" title="'+esc(b+' '+p+' — '+LBL[budLineView]
-          +' budget '+R(st.budget)+', '+(noUse(b)?'':R(st.spent)+' used, ')
-          +(noUse(b)?'':Math.round(st.pct)+'% of the month'))+'">'
+          +' budget '+R(st.budget)+', '+(noUse(b,p)?'':R(st.spent)+' used, ')
+          +(noUse(b,p)?'':Math.round(st.pct)+'% of the month'))+'">'
        +cell
-       +(!noUse(b)&&st.budget>0
+       +(!noUse(b,p)&&st.budget>0
          ?'<span style="display:block;font-size:10px;color:'+st.band.colour+'">'+budDot(st,true)+' '+Math.round(st.pct)+'%</span>'
          :'')
        +'</td>';
@@ -2376,11 +2390,12 @@ function rBudgetMonth(FY,nowP,BUS){
    +'<th class="num">Material budget</th><th class="num">Committed</th><th class="num">Left</th>'
    +'<th style="min-width:120px">This month</th>'
    +'<th class="num">Labour budget</th><th class="num">Booked</th><th style="min-width:110px">Labour</th>'
+   +'<th class="num">Operating budget</th><th class="num">Cash slips</th>'
    +'<th class="num">Year to date</th></tr></thead><tbody>';
   var any=false;
   BUS.forEach(function(b){
-    var m=budState(b,P,'material'), l=budState(b,P,'labour');
-    if(!m.hasBudget&&!l.hasBudget&&m.spent===0&&l.spent===0)return;
+    var m=budState(b,P,'material'), l=budState(b,P,'labour'), g=budState(b,P,'opex');
+    if(!m.hasBudget&&!l.hasBudget&&!g.hasBudget&&m.spent===0&&l.spent===0&&g.spent===0)return;
     any=true;
     h+='<tr>'
      +'<td style="font-weight:600">'+budName(b)+'</td>'
@@ -2391,11 +2406,14 @@ function rBudgetMonth(FY,nowP,BUS){
      +'<td class="num">'+R(l.budget)+'</td>'
      +'<td class="num">'+R(l.spent)+'</td>'
      +'<td>'+budBar(l)+'<span style="font-size:10px;color:'+l.band.colour+'">'+budDot(l,true)+' '+budPct(l.pct)+'</span></td>'
+     +(isCorp(b)?'<td class="num" colspan="2" style="color:#a0aec0;font-size:11px">in the first figure</td>'
+       :'<td class="num">'+R(g.budget)+'</td><td class="num"'+(g.spent>g.budget?' style="color:#C0392B;font-weight:700"':'')+'>'+R(g.spent)
+        +(g.spent>0?'<span style="display:block;font-size:10px;color:var(--muted)">'+(g.hasBudget?budPct(g.pct):'no budget')+'</span>':'')+'</td>')
      +'<td class="num" style="color:'+m.ytdBand.colour+'">'+budPct(m.ytdPct)
        +'<span style="display:block;font-size:10px;color:var(--muted)">'+R(m.ytdSpent)+' of '+R(m.ytdBudget)+'</span></td>'
      +'</tr>';
   });
-  if(!any)h+='<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:18px">Nothing budgeted or committed in this month.</td></tr>';
+  if(!any)h+='<tr><td colspan="11" style="text-align:center;color:var(--muted);padding:18px">Nothing budgeted or committed in this month.</td></tr>';
   h+='</tbody></table></div>';
 
   /* the sentence that matters */
@@ -2807,6 +2825,8 @@ function budgetBind(){
 
 /* How the workbook's sheet names map onto the units the platform uses. */
 var BUD_SHEET_BU={
+  /* in the 2026 budget only; no unit of the platform, but real budget money */
+  'corrosion':'Corrosion Protection','ug':'Underground','underground':'Underground',
   'fabrication':'Fabrication','construction':'Construction','pumps':'Pumps',
   'motors':'Motors','tmm':'TMM','lasermachine':'Laser Cutting',
   'laser cutting':'Laser Cutting','laser':'Laser Cutting',
@@ -2887,6 +2907,17 @@ function budMonthCols(rows){
   }
   return best.cols.length<3?null:best.cols;
 }
+/* the first figure to the right of a year's last month, before the next
+   month begins: on these sheets that is the year's own total */
+function budOwnTotals(row,cols){
+  var out={};if(!row)return out;
+  cols.forEach(function(x,i){
+    var nx=cols[i+1],y=x.p.slice(0,4);
+    if(nx&&nx.p.slice(0,4)===y)return;
+    for(var c=x.c+1;c<Math.min(row.length,nx?nx.c:x.c+4,x.c+4);c++){
+      var v=budCellNum(row[c]);if(v){out[y]=v;return;}}});
+  return out;
+}
 function budReadUnitSheet(rows,bu){
   var best={cols:budMonthCols(rows)};
   if(!best.cols)return null;
@@ -2907,6 +2938,26 @@ function budReadUnitSheet(rows,bu){
   }
   if(found.revenue===undefined&&found.cos===undefined)return null;
 
+  /* The two budgets put labour in different places. In 2027 it is one of the
+     lines inside Total cost of sales. In 2026 it is the first line of the
+     Operating costs, below it, and cost of sales is purchases only. Taking
+     labour off that a second time understated material on every 2026 unit,
+     and made Construction's negative because it budgets no purchases. Where
+     the line sits decides which sum is done. */
+  var labs=[];
+  rows.forEach(function(row,r){
+    for(var c=0;c<Math.min((row||[]).length,8);c++){
+      if(want.labour.test(String(row[c]===undefined||row[c]===null?'':row[c]).trim())){
+        if(best.cols.some(function(x){return budCellNum(row[x.c]);}))labs.push(r);
+        return;}}});
+  if(labs.length){
+    var inCos=found.cos===undefined?[]:labs.filter(function(r){
+      return r<found.cos&&(found.revenue===undefined||found.revenue>found.cos||r>found.revenue);});
+    found.labour=(inCos.length?inCos:labs)[0];
+  }
+  var labBelow=found.cos!==undefined&&found.labour!==undefined&&found.labour>found.cos
+    &&found.opex!==undefined&&found.labour<found.opex;
+
   var out=[];
   /* Material is cost of sales less labour. With no cost-of-sales line on the
      sheet that subtraction becomes nothing-less-labour, which is how a unit
@@ -2919,12 +2970,23 @@ function budReadUnitSheet(rows,bu){
       return budCellNum((rows[found[k]]||[])[col.c]);
     };
     var cos=get('cos'), lab=get('labour');
+    if(labBelow){
+      out.push({bu:bu,period:col.p,fy:+col.p.slice(0,4),
+        revenue:get('revenue'),labour:lab,material:cos,cos:Math.round((cos+lab)*100)/100,
+        noCosLine:false,opex:Math.round((get('opex')-lab)*100)/100,
+        netprofit:get('netprofit'),tonnes:get('tonnes')});
+      return;}
     out.push({bu:bu,period:col.p,fy:+col.p.slice(0,4),
       revenue:get('revenue'),labour:lab,cos:hasCos?cos:lab,
       material:hasCos?Math.round((cos-lab)*100)/100:0,
       noCosLine:!hasCos,
       opex:get('opex'),netprofit:get('netprofit'),tonnes:get('tonnes')});
   });
+  /* which rows were used, and the sheet's own revenue total for each year,
+     so the preview can be held against the document */
+  out.cols=best.cols;
+  out.info={below:labBelow,bu:bu,labRow:found.labour===undefined?0:found.labour+1,labs:labs.map(function(r){return r+1;}),
+    revRow:found.revenue===undefined?0:found.revenue+1,own:budOwnTotals(rows[found.revenue],best.cols)};
   return out.length?out:null;
 }
 
@@ -2936,8 +2998,9 @@ function budReadUnitSheet(rows,bu){
 var CORP_TOTALS=[/^total (corporate|head ?office)( (costs?|expenses?|expenditure|overheads?))?$/i,
   /^total (operating|overhead|admin\w*|fixed) (costs?|expenses?|expenditure)$/i,
   /^total (costs?|expenses?|expenditure|overheads?)$/i,/^(grand )?total$/i];
-function budReadCorpSheet(rows){
-  var cols=budMonthCols(rows);
+function budReadCorpSheet(rows,lent){
+  var cols=budMonthCols(rows),borrowed=!cols&&!!lent;
+  if(borrowed)cols=lent;
   if(!cols)return {why:'no row of months was found near the top'};
   var line=null,name='',totals=[],rev=null;
   rows.forEach(function(row,r){
@@ -2973,7 +3036,7 @@ function budReadCorpSheet(rows){
     var t=st*at(line,x),l=labWhy?0:sl*at(LB[0].r,x);
     return {bu:CORP,period:x.p,fy:+x.p.slice(0,4),revenue:0,material:0,labour:l,cos:l,
       opex:Math.round((t-l)*100)/100,netprofit:0,tonnes:0};});
-  return {rows:out,line:name,labWhy:labWhy,
+  return {rows:out,line:name,labWhy:labWhy,borrowed:borrowed,
     revenue:rev===null?0:cols.reduce(function(a,x){return a+budCellNum((rows[rev]||[])[x.c]);},0)};
 }
 
@@ -3018,25 +3081,35 @@ function budReadFlat(rows){
 }
 
 /* ── the whole workbook ───────────────────────────────────────────────── */
+/* the company sheet adds every unit up. What was read is held against it,
+   which is the one check that catches a unit left out altogether. */
+function budDocTotals(rows){
+  var cols=budMonthCols(rows);if(!cols)return null;
+  var want=[['rev',/^total revenue/i],['mat',/^total cost of sales/i],['lab',/^labour$/i]],T={};
+  want.forEach(function(w){
+    for(var r=0;r<rows.length&&!T[w[0]];r++)for(var c=0;c<Math.min((rows[r]||[]).length,8);c++)
+      if(w[1].test(String(rows[r][c]===null||rows[r][c]===undefined?'':rows[r][c]).trim())){
+        var y={},any=false;
+        cols.forEach(function(x){var v=budCellNum(rows[r][x.c]);if(v)any=true;var k=x.p.slice(0,4);y[k]=(y[k]||0)+v;});
+        if(any){T[w[0]]=y;break;}}});
+  return T.rev?T:null;
+}
 function budReadWorkbook(wb){
-  var all=[], sheets=[], skipped=[], corp=null;
+  var all=[], sheets=[], skipped=[], corp=null, info=[], doc=null, lent=null, lentKey='', wait=[];
+  var read=function(nm){return XLSX.utils.sheet_to_json(wb.Sheets[nm],{header:1,raw:true,defval:null,range:0});};
   wb.SheetNames.forEach(function(nm){
-    var rows=XLSX.utils.sheet_to_json(wb.Sheets[nm],{header:1,raw:true,defval:null});
+    var rows=read(nm);
+    if(String(nm).trim().toLowerCase()==='mine minerals'){doc=budDocTotals(rows);skipped.push(nm);return;}
     var bu=budBUFromSheet(nm);
-    if(bu===CORP){
-      var cs=budReadCorpSheet(rows);cs.sheet=nm;
-      if(cs.rows&&!(corp&&corp.rows)){all=all.concat(cs.rows);sheets.push(nm+' → Corporate costs ('+cs.rows.length+' months)');}
-      else if(!cs.rows){
-        /* it may be a plain table instead */
-        var cf=budReadFlat(rows);
-        if(cf&&cf.length){all=all.concat(cf);sheets.push(nm+' → '+cf.length+' rows');return;}
-        skipped.push(nm+' — '+cs.why);}
-      if(!corp||!corp.rows)corp=cs;
-      return;
-    }
+    if(bu===CORP){wait.push({nm:nm,rows:rows});return;}
     if(bu){
       var got=budReadUnitSheet(rows,bu);
-      if(got&&got.length){all=all.concat(got);sheets.push(nm+' → '+bu+' ('+got.length+' months)');}
+      if(got&&got.length){
+        if(got.info){got.info.sheet=nm;info.push(got.info);}
+        /* the month columns, as long as every unit sheet agrees on them */
+        var k=JSON.stringify(got.cols||0);
+        if(!lentKey){lentKey=k;lent=got.cols;}else if(lentKey!==k)lent=null;
+        all=all.concat(got);sheets.push(nm+' → '+bu+' ('+got.length+' months)');}
       else skipped.push(nm+' — no month columns or no total lines found');
       return;
     }
@@ -3045,7 +3118,17 @@ function budReadWorkbook(wb){
     if(flat&&flat.length){all=all.concat(flat);sheets.push(nm+' → '+flat.length+' rows');}
     else skipped.push(nm);
   });
-  return {rows:all,sheets:sheets,skipped:skipped,corp:corp};
+  /* Corporate last, so it can use the units' month columns */
+  wait.forEach(function(w){
+    if(corp&&corp.rows)return;
+    var cs=budReadCorpSheet(w.rows,lent);cs.sheet=w.nm;
+    if(cs.rows){all=all.concat(cs.rows);sheets.push(w.nm+' → Corporate costs ('+cs.rows.length+' months)');}
+    else{
+      var cf=budReadFlat(w.rows);
+      if(cf&&cf.length){all=all.concat(cf);sheets.push(w.nm+' → '+cf.length+' rows');return;}
+      skipped.push(w.nm+' — '+cs.why);}
+    corp=cs;});
+  return {rows:all,sheets:sheets,skipped:skipped,corp:corp,info:info,doc:doc};
 }
 
 /* ── the import screen ────────────────────────────────────────────────── */
@@ -3055,8 +3138,8 @@ function budImportOpen(){
    +'<div style="font-size:12px;color:#4a5568;line-height:1.75;margin-bottom:13px">'
    +'Takes the MMSS budget workbook exactly as it is — a sheet per business unit, '
    +'the months across row 5, the totals down column D. It reads Total Revenue, Labour and '
-   +'Total cost of sales, and works material out as cost of sales less labour, the same way '
-   +'the 2027 figures were loaded. A sheet named <b>Corporate</b> is read for its total cost line, with its labour '
+   +'Total cost of sales. Where labour is one of the lines inside cost of sales it is taken out to give material; '
+   +'where it sits under operating costs it is moved from there instead. A sheet named <b>Corporate</b> is read for its total cost line, with its labour '
    +'moved to the labour budget.'
    +'<br><br>It will also read a plain sheet with columns '
    +'<b>Business unit, Period, Revenue, Material, Labour, Operating costs</b> if a year was never '
@@ -3080,8 +3163,12 @@ function budImportOpen(){
         var wb=XLSX.read(new Uint8Array(ev.target.result),{type:'array',cellDates:true});
         var got=budReadWorkbook(wb);
         staged=budStage(got,f.name);
-        prev.innerHTML=budPreviewHtml(staged,got);
-        document.getElementById('budImpGo').disabled=!(staged&&staged.rows.length);
+        var show=function(){
+          prev.innerHTML=budPreviewHtml(staged,got);
+          document.getElementById('budImpGo').disabled=!(staged&&staged.rows.some(function(r){return staged.pick[r.fy];}));
+          Array.prototype.forEach.call(prev.querySelectorAll('.budPick'),function(c){
+            c.addEventListener('change',function(){staged.pick[+c.getAttribute('data-fy')]=c.checked;show();});});};
+        show();
       }catch(err){
         prev.innerHTML='<div style="color:#C0392B;font-size:12px">Could not read that file — '
           +esc(err.message)+'</div>';
@@ -3128,7 +3215,17 @@ function budStage(got,fileName){
     if(r.material<0)negative++;
     if(r.noCosLine)noCos[r.bu]=1;
     if(budLine(r.bu,r.period))replace++;});
-  return {rows:rows,file:fileName||'',dupes:dupes,dropped:dropped,negative:negative,
+  /* A budget workbook carries the year after it as well. Taking both let the
+     2026 file write its old idea of 2027 over the real 2027 budget. A later
+     year is only ticked when the platform has nothing for it, or has it from
+     this same file. The first year in the file is what the file is for. */
+  var pick={},held={},src='import:'+String(fileName||'').slice(0,60);
+  Object.keys(years).map(Number).sort().forEach(function(y,i){
+    var H=bud.filter(function(b){return +b.fy===y;}),S={};
+    H.forEach(function(b){S[String(b.source||'').replace(/^import:/,'')||'the first load']=1;});
+    held[y]=Object.keys(S);
+    pick[y]=!fyArchived(y)&&(i===0||!H.length||H.every(function(b){return b.source===src;}));});
+  return {pick:pick,held:held,rows:rows,file:fileName||'',dupes:dupes,dropped:dropped,negative:negative,
     noCos:Object.keys(noCos).sort(),
     years:Object.keys(years).map(Number).sort(),
     yearCount:years,
@@ -3138,6 +3235,55 @@ function budStage(got,fileName){
     archived:Object.keys(years).map(Number).filter(function(y){return fyArchived(y);})};
 }
 
+/* unit by unit, against what the platform holds now and against the total
+   the sheet itself shows. A budget that moved is seen here, not afterwards. */
+function budDocCheck(st,got){
+  var D=got&&got.doc;if(!D)return '';
+  var Y=st.years.filter(function(y){return st.pick[y]&&D.rev&&D.rev[y];});
+  if(!Y.length)return '';
+  var bad=[];
+  Y.forEach(function(y){
+    [['rev','revenue','Revenue'],['mat','material','Material'],['lab','labour','Labour']].forEach(function(k){
+      if(!D[k[0]])return;
+      var a=st.rows.reduce(function(t,r){return t+(r.fy===y?r[k[1]]:0);},0),b=D[k[0]][y]||0;
+      if(Math.abs(a-b)>Math.max(2,Math.abs(b)*0.0001))bad.push(y+' '+k[2]+': '+R(a)+' read, '+R(b)+' on the company sheet');});});
+  return bad.length
+    ?'<div style="background:#FFF5F5;border-left:3px solid #C0392B;border-radius:0 7px 7px 0;padding:9px 13px;margin-top:10px;font-size:12px;color:#9b1c1c"><b>This does not add up to the workbook\u2019s own Mine Minerals sheet.</b><br>'+bad.map(esc).join('<br>')+'</div>'
+    :'<div style="background:#f2f8f4;border-left:3px solid #2f7a4f;border-radius:0 7px 7px 0;padding:9px 13px;margin-top:10px;font-size:12px;color:#22543d"><b>Agrees with the workbook\u2019s own Mine Minerals sheet</b> on revenue, material and labour for '+Y.join(' and ')+'.</div>';
+}
+function budCompare(st,got){
+  var K={},ord=[],info={};
+  ((got&&got.info)||[]).forEach(function(x){info[normBU(x.bu)]=x;});
+  st.rows.forEach(function(r){
+    if(!st.pick[r.fy])return;
+    var k=r.fy+'|'+normBU(r.bu);
+    if(!K[k]){K[k]={bu:r.bu,fy:r.fy,rev:0,mat:0,lab:0,was:0,wasAny:false};ord.push(k);}
+    var x=K[k],b=budLine(r.bu,r.period);
+    x.rev+=r.revenue;x.mat+=isCorp(r.bu)?r.opex:r.material;x.lab+=r.labour;
+    if(b){x.wasAny=true;x.was+=num(b.revenue);}});
+  var L=ord.map(function(k){return K[k];}).sort(function(a,b){return a.fy-b.fy||(a.bu<b.bu?-1:1);});
+  var moved=0,off=0;
+  var h='<div class="tw tw-compact" style="max-height:290px;margin-top:10px"><table><thead><tr><th>Year</th><th>Unit</th>'
+   +'<th class="num">Revenue in this file</th><th class="num">Sheet\u2019s own total</th><th class="num">Revenue on the platform now</th>'
+   +'<th class="num">Material</th><th class="num">Labour</th></tr></thead><tbody>'
+   +L.map(function(x){
+     var own=(info[normBU(x.bu)]||{own:{}}).own[x.fy],bad=own!==undefined&&Math.abs(own-x.rev)>1,
+       df=x.wasAny&&Math.abs(x.was-x.rev)>1;
+     if(bad)off++;if(df)moved++;
+     var C=isCorp(x.bu);
+     return '<tr><td>'+x.fy+'</td><td style="font-weight:600">'+esc(x.bu)+'</td><td class="num">'+(C?'\u2014':R(x.rev))+'</td>'
+      +'<td class="num"'+(bad?' style="color:#C0392B;font-weight:700"':'')+'>'+(own===undefined?'\u2014':R(own))+'</td>'
+      +'<td class="num"'+(df?' style="color:#B45309;font-weight:700"':'')+'>'+(C||!x.wasAny?'\u2014':R(x.was)+(df?'<span style="display:block;font-size:10px">'+(x.rev>x.was?'goes up ':'goes down ')+R(Math.abs(x.rev-x.was))+'</span>':''))+'</td>'
+      +'<td class="num"'+(x.mat<0?' style="color:#C0392B;font-weight:700"':'')+'>'+R(x.mat)+(C?'<span style="display:block;font-size:10px;color:var(--muted)">other costs</span>':'')+'</td>'
+      +'<td class="num">'+R(x.lab)+'</td></tr>';}).join('')
+   +'</tbody></table></div>';
+  if(off)h+='<div style="font-size:12px;color:#C0392B;margin-top:7px"><b>On '+off+' line'+(off===1?'':'s')+' the months do not add up to the sheet\u2019s own revenue total</b> (in red). Check those sheets before importing.</div>';
+  if(moved)h+='<div style="font-size:12px;color:#B45309;margin-top:7px"><b>Revenue changes on '+moved+' line'+(moved===1?'':'s')+'</b> compared with what is on the platform now.</div>';
+  var two=((got&&got.info)||[]).filter(function(x){return x.labs.length>1;});
+  if(two.length)h+='<div style="font-size:12px;color:#4a5568;margin-top:7px">More than one Labour line on: '+two.map(function(x){
+    return '<b>'+esc(x.sheet)+'</b> (rows '+x.labs.join(', ')+'; row '+x.labRow+' used)';}).join(', ')+'. The one under cost of sales is the cost.</div>';
+  return h;
+}
 function budPreviewHtml(st,got){
   if(!st.rows.length&&st.dropped)
     return '<div style="color:#C0392B;font-size:12px;line-height:1.7">'
@@ -3156,21 +3302,25 @@ function budPreviewHtml(st,got){
   var h='<div style="background:#f7fafc;border:1px solid var(--border);border-radius:8px;padding:12px 14px">'
    +'<div style="font-size:12px;font-weight:700;color:var(--navy);margin-bottom:8px">'
    +st.rows.length+' rows read from '+esc(st.file)+'</div>'
-   +'<div class="tw tw-compact"><table><thead><tr><th>Year</th><th class="num">Rows</th>'
-   +'<th class="num">Revenue</th><th class="num">Material</th><th class="num">Labour</th><th class="num">Corporate costs</th>'
+   +'<div class="tw tw-compact"><table><thead><tr><th>Import</th><th class="num">Revenue</th><th class="num">Material</th><th class="num">Labour</th><th class="num">Corporate costs</th><th>On the platform now</th>'
    +'</tr></thead><tbody>';
   st.years.forEach(function(y){
     var R2_=0,M=0,L=0,C=0,n=0;
     st.rows.forEach(function(r){if(r.fy===y){if(isCorp(r.bu))C+=r.opex;R2_+=r.revenue;M+=r.material;L+=r.labour;n++;}});
-    h+='<tr'+(fyArchived(y)?' style="background:#FFF5F5"':'')+'>'
-     +'<td style="font-weight:600">'+y+(fyArchived(y)?' <span class="badge b-lost">archived</span>':'')+'</td>'
-     +'<td class="num">'+n+'</td><td class="num">'+R(R2_)+'</td>'
-     +'<td class="num">'+R(M)+'</td><td class="num">'+R(L)+'</td><td class="num">'+(C?R(C):'\u2014')+'</td></tr>';});
-  h+='</tbody></table></div>'
+    var arch=fyArchived(y),on=st.pick[y],H=st.held[y]||[],other=H.length&&!(H.length===1&&H[0]===String(st.file).slice(0,60));
+    h+='<tr'+(arch?' style="background:#FFF5F5"':on?'':' style="color:#8A94A0"')+'>'
+     +'<td style="font-weight:600;white-space:nowrap"><label style="cursor:pointer"><input type="checkbox" class="budPick" data-fy="'+y+'"'+(on?' checked':'')+(arch?' disabled':'')+'> '+y+'</label>'
+     +(arch?' <span class="badge b-lost">archived</span>':'')+'</td>'
+     +'<td class="num">'+R(R2_)+'</td>'
+     +'<td class="num">'+R(M)+'</td><td class="num">'+R(L)+'</td><td class="num">'+(C?R(C):'\u2014')+'</td>'
+     +'<td style="font-size:11px;white-space:normal">'+(H.length?'from '+esc(H.join(' and ')):'nothing yet')
+     +(H.length&&!on&&!arch?'<br><b>Left as it is.</b> Tick to replace it.':on&&other?'<br><b style="color:#B45309">Will be replaced.</b>':'')+'</td></tr>';});
+  h+='</tbody></table></div>'+budDocCheck(st,got)+budCompare(st,got)
    +'<div style="font-size:12px;color:#4a5568;margin-top:10px;line-height:1.7">'
    +'<b>Units:</b> '+esc(st.units.join(', '))+'.'
    +(got&&got.corp?(got.corp.rows
      ?'<br><b>Corporate costs</b> read from the line \u201c'+esc(got.corp.line)+'\u201d on the sheet '+esc(got.corp.sheet)+'.'
+      +(got.corp.borrowed?' That sheet has no month headings, so the months of the unit sheets were used.':'')
       +(got.corp.labWhy?' <b style="color:#C0392B">Its labour was not split out: '+esc(got.corp.labWhy)+'.</b>'
         :' Its labour of <b>'+st.years.map(function(y){return R(st.rows.reduce(function(a,r){return a+(isCorp(r.bu)&&r.fy===y?r.labour:0);},0))+' for '+y;}).join(', ')
           +'</b> was taken out of it and is in the Labour total.')
@@ -3181,9 +3331,9 @@ function budPreviewHtml(st,got){
    +(st.unknown.length
      ?'<br><span style="color:#B45309"><b>New to the platform:</b> '+esc(st.unknown.join(', '))
       +' — these will be created as business units on the budget.</span>':'')
-   +(st.replace
-     ?'<br><b style="color:#B45309">'+st.replace+' month'+(st.replace===1?'':'s')
-      +' already have a budget and will be replaced.</b>':'<br>Nothing already on file will be replaced.')
+   +(function(){var n=st.rows.filter(function(r){return st.pick[r.fy]&&budLine(r.bu,r.period);}).length;
+     return n?'<br><b style="color:#B45309">'+n+' month'+(n===1?'':'s')
+      +' already have a budget and will be replaced.</b>':'<br>Nothing already on file will be replaced.';})()
    /* Anything the reader threw away or had to choose between is said out
       loud. A silent import is how a wrong year gets into the budget. */
    +(st.dropped
@@ -3211,8 +3361,8 @@ function budPreviewHtml(st,got){
 function budImportRun(st){
   /* checked here as well as on the button: the screen is not the control */
   if(!canBudgetImport())return toast('Importing a budget is the CEO, the Financial Manager and the Project Manager','e');
-  var rows=st.rows.filter(function(r){return !fyArchived(r.fy);});
-  if(!rows.length)return toast('Every year in that file is archived','e');
+  var rows=st.rows.filter(function(r){return !fyArchived(r.fy)&&(!st.pick||st.pick[r.fy]);});
+  if(!rows.length)return toast('Tick at least one year that is not archived','e');
   var who=cUser?cUser.name:'', now=new Date().toISOString();
   var body=rows.map(function(r){
     return {bu:r.bu,period:r.period,fy:r.fy,
@@ -3229,12 +3379,12 @@ function budImportRun(st){
   chunks.forEach(function(c){
     p=p.then(function(){return dbUpsert('budget_lines',c,'bu,period');});});
   p.then(function(){
-    logAudit('import budget','budget',st.years.join(', '),
+    logAudit('import budget','budget',st.years.filter(function(y){return !st.pick||st.pick[y];}).join(', '),
       rows.length+' rows from '+(st.file||'a file'));
     return loadBudget();
   }).then(function(){
     closeM();
-    budFY=st.years.filter(function(y){return !fyArchived(y);})[0]||budFY;
+    budFY=st.years.filter(function(y){return !fyArchived(y)&&(!st.pick||st.pick[y]);})[0]||budFY;
     go('budget');
     toast(rows.length+' budget rows imported','s');
   }).catch(function(e){
@@ -7502,6 +7652,7 @@ function rBuyer(){
   var pend=spos.filter(function(p){return !p.received;}).reduce(function(s,p){return s+(+p.amount||0);},0);
   return '<div class="kpis"><div class="kpi cn"><div class="kpi-l">Supplier POs</div><div class="kpi-v">'+spos.length+'</div></div><div class="kpi cgo"><div class="kpi-l">Total committed</div><div class="kpi-v">'+R(tot)+'</div></div><div class="kpi ca"><div class="kpi-l">Pending delivery</div><div class="kpi-v">'+spos.filter(function(p){return !p.received;}).length+'</div><div class="kpi-s">'+R(pend)+'</div></div><div class="kpi cg"><div class="kpi-l">Received</div><div class="kpi-v">'+spos.filter(function(p){return p.received;}).length+'</div></div></div>'
   +rOrdAppr()
+  +rSlipReg()
   +'<div class="card"><div class="card-hd"><h3>Supplier purchase orders</h3><div class="card-hd-r"><button class="btn btn-p btn-sm" id="addSPOBtn">+ Add PO</button><button class="btn btn-e" id="expBuyerBtn">&#8595; Excel</button></div></div>'
   +'<div class="toolbar"><input type="text" id="bs" placeholder="Search SPO, job, supplier..."><select id="bbu"><option value="">All BUs</option>'+BUS.map(function(b){return '<option>'+b+'</option>';}).join('')+'</select><select id="bst"><option value="">All statuses</option><option value="received">Received</option><option value="pending">Pending</option></select></div>'
   +'<div class="tw"><table><thead><tr><th>SPO ref</th><th>Job #</th><th>BU</th><th>Supplier</th><th>Description</th><th>Amount</th><th>Ordered</th><th>Status</th><th>Actions</th></tr></thead><tbody id="btb">'+rSPOrows()+'</tbody></table></div></div>';
@@ -15820,7 +15971,7 @@ function wipLinePanel(o){
     h+='<tr><td class="mono">'+(l.seq||'')+'</td><td class="mono">'+esc(l.mm_code)+'</td>'
      +'<td>'+esc(l.descr)+'</td><td class="num">'+(+l.qty||0)+'</td>'
      +'<td>'+esc(l.supplier)+'</td><td class="num">'+N2(lineTotal(l))+'</td>'
-     +'<td class="mono">'+(l.po_no?esc(l.po_no):'<span style="color:#cbd5e0">not raised</span>')+'</td>'
+     +'<td class="mono">'+(l.po_no?esc(l.po_no):isCash(l)?'cash':'<span style="color:#cbd5e0">not raised</span>')+'</td>'
      +'<td class="mono">'+(l.po_date?fd(l.po_date):'<span style="color:#cbd5e0">&mdash;</span>')+'</td>'
      +'<td class="mono"'+(lateL?' style="color:#c53030;font-weight:700"':'')+'>'+fd(l.eta)
        +(lateL?' <span style="font-size:10px">('+Math.abs(dd(l.eta))+'d late)</span>':'')+'</td>'
@@ -20719,7 +20870,7 @@ function isClosed(ref){var c=jobCloseout(ref);return !!(c&&c.closed_at);}
 function closeChecks(ref){
   var F=jobFile(ref),D=jobDates(ref),L=jobLines(ref);
   var C=[];
-  var noPO=L.filter(function(l){return !l.po_no&&lineTotal(l)>0;});
+  var noPO=L.filter(function(l){return !l.po_no&&!isCash(l)&&lineTotal(l)>0;});
   var noDel=L.filter(function(l){return l.po_no&&!l.actual_delivery;});
   var noInv=L.filter(function(l){return l.po_no&&!l.inv_no;});
 
@@ -20867,6 +21018,8 @@ function rJobFilePane(){
        +'this job made less than the page says. Margin on invoiced material alone is '+R(F.marginOnInvoiced)+'.</div>';
   }
   h+='</div></div>';
+
+  h+=rSlipJob(ref);
 
   /* ── estimate vs actual ── */
   h+='<div class="card" style="margin-bottom:12px"><div class="card-hd"><h3>Quoted against actual</h3>'
@@ -21740,7 +21893,7 @@ function rLedgerPane(){
      +'<td>'+esc(l.descr)+'</td><td class="num">'+(+l.qty||0)+'</td>'
      +'<td>'+esc(l.supplier)+'</td><td class="mono">'+esc(l.quote_ref)+'</td>'
      +'<td class="num">'+N2(l.unit_price)+'</td><td class="num" style="font-weight:600">'+N2(lineTotal(l))+'</td>'
-     +'<td class="mono">'+(l.po_no?esc(l.po_no):'<span style="color:#cbd5e0">to capture</span>')+'</td>'
+     +'<td class="mono">'+(l.po_no?esc(l.po_no):isCash(l)?'<span class="badge b-done">cash slip</span>':'<span style="color:#cbd5e0">to capture</span>')+'</td>'
      +'<td class="mono">'+fd(l.po_date)+'</td>'
      +'<td class="mono"'+(late?' style="color:#c53030;font-weight:600"':'')+'>'+fd(l.eta)+'</td>'
      +'<td class="mono">'+fd(l.actual_delivery)+'</td>'
@@ -22311,12 +22464,13 @@ function rPackPane(){
              has:function(l){return !!l.actual_delivery;}}];
   var gaps=[];
   L.forEach(function(l){
+    if(isCash(l))return;                      /* its slip is its paper */
     need.forEach(function(n){
       if(!n.has(l))return;
       if(lineDocs(l,n.s).length)return;
       gaps.push({l:l,n:n});});});
   var full=L.filter(function(l){
-    return need.every(function(n){return !n.has(l)||lineDocs(l,n.s).length;});}).length;
+    return isCash(l)?lineDocs(l,7).length>0:need.every(function(n){return !n.has(l)||lineDocs(l,n.s).length;});}).length;
 
   var h='<div class="kpis">'
    +'<div class="kpi cn"><div class="kpi-l">Documents on file</div><div class="kpi-v">'+D.length+'</div><div class="kpi-s">Across '+L.length+' lines</div></div>'
@@ -23322,7 +23476,7 @@ function sageInvParse(){
   var patchesRepeat=[];
   var haveInv={};
   plines.forEach(function(l){
-    var k=normRef(l.inv_no);
+    var k=isCash(l)?'':normRef(l.inv_no);
     if(!k)return;
     if(!haveInv[k])haveInv[k]=[];
     haveInv[k].push(l);
@@ -23652,6 +23806,330 @@ function sageCommit(){
      .catch(function(e){toast(e.message,'e');});
   },'Import');
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+   v123 — CASH SLIPS
+   A cash purchase is a purchase line that was bought, delivered, invoiced
+   and paid on the same day. It is kept on the procurement ledger as exactly
+   that, marked source 'cash', so the job's material cost, its margin, the
+   unit's month and the reports all count it without being told about it.
+
+   One slip can be split: some for an MM number, some for stock, some for a
+   unit's own running. Every part carries the slip's reference and points at
+   the same scan. What is booked is the value excluding VAT, like every other
+   cost on the platform.
+   ══════════════════════════════════════════════════════════════════════ */
+var SLIP_MAX=15*1024*1024;
+function isCash(l){return !!l&&l.source==='cash';}
+function slipLines(){return plines.filter(isCash);}
+function slipDocs(l){return pdocs.filter(function(d){return d.line_id===l.id;});}
+function slipMay(){return !!cUser&&(euSelf()||{}).can_edit!==false;}
+function slipVal(l){return num(l.inv_value)||lineTotal(l);}
+function slipWhere(l){return l.job_ref?normRef(l.job_ref):normBU(l.bu)==='STOCK'?'Stock':(l.bu||'Not allocated');}
+function slipRound(v){return Math.round(v*100)/100;}
+
+/* ── the tables ──────────────────────────────────────────────────────── */
+function slipTable(L,withJob){
+  return '<div class="tw" style="max-height:360px"><table><thead><tr><th>Date</th><th>Slip</th><th>Bought from</th><th>What for</th>'
+   +(withJob?'<th>Allocated to</th>':'')+'<th class="num">Excl VAT</th><th>Captured by</th><th></th></tr></thead><tbody>'
+   +L.map(function(l){
+     var D=slipDocs(l);
+     return '<tr><td class="mono">'+fd(l.inv_date)+'</td><td class="mono">'+esc(l.inv_no||'')
+      +(l.slip_ref&&l.slip_ref!==l.inv_no?'<div style="font-size:10px;color:var(--muted)">'+esc(l.slip_ref)+'</div>':'')+'</td>'
+      +'<td>'+esc(l.supplier||'')+'</td><td style="font-size:12px;max-width:240px">'+esc(l.descr||'')+'</td>'
+      +(withJob?'<td>'+(l.job_ref?'<button class="btn-g slipJob" data-ref="'+esc(normRef(l.job_ref))+'" style="font-family:monospace;font-weight:600;color:var(--navy);padding:0">'+esc(normRef(l.job_ref))+'</button>'
+        :'<span class="badge b-bu">'+esc(slipWhere(l))+'</span>')+'</td>':'')
+      +'<td class="num" style="font-weight:600">'+R2(slipVal(l))+'</td><td style="font-size:12px">'+esc(l.updated_by||'')+'</td>'
+      +'<td style="white-space:nowrap">'+(D.length?D.map(function(d,i){
+          return '<a class="btn btn-sm" href="'+esc(d.file_url)+'" target="_blank" rel="noopener">Slip'+(D.length>1?' '+(i+1):'')+'</a> ';}).join('')
+        :'<span class="badge b-lost">no slip</span> ')
+      +(slipMay()?'<button class="btn btn-sm slipEd" data-id="'+esc(l.id)+'">Change</button>':'')+'</td></tr>';}).join('')
+   +'</tbody></table></div>';
+}
+function slipSort(L){return L.sort(function(a,b){return String(b.inv_date||'').localeCompare(String(a.inv_date||''))
+  ||String(b.slip_ref||'').localeCompare(String(a.slip_ref||''));});}
+/* on the MM number */
+function rSlipJob(ref){
+  var L=slipSort(jobLines(ref).filter(isCash)),t=L.reduce(function(a,l){return a+slipVal(l);},0);
+  return '<div class="card" id="slipCard" style="margin-bottom:12px"><div class="card-hd"><h3>Cash slips</h3><div class="card-hd-r">'
+   +(L.length?'<span style="font-size:12px;color:var(--muted)">'+R2(t)+' excl VAT, included in Material</span> ':'')
+   +(slipMay()?'<button class="btn btn-sm btn-p slipNew" data-ref="'+esc(normRef(ref))+'">+ Add cash slip</button>':'')+'</div></div>'
+   +(L.length?slipTable(L,false):'<div style="padding:14px 16px;font-size:12px;color:var(--muted)">No cash purchases against this number yet.</div>')+'</div>';
+}
+/* the register, on the Buyer Sheet */
+var slipF='';
+function rSlipReg(){
+  var A=slipLines(),y=String(new Date().getFullYear());
+  var sum=function(f){return A.filter(f).reduce(function(a,l){return a+slipVal(l);},0);};
+  var L=slipSort(A.filter(function(l){return !slipF||(slipF==='job'?!!l.job_ref:slipF==='stock'?!l.job_ref&&normBU(l.bu)==='STOCK':!l.job_ref&&normBU(l.bu)!=='STOCK');}));
+  return '<div class="card" id="slipReg" style="margin-bottom:13px"><div class="card-hd"><h3>Cash purchases</h3><div class="card-hd-r">'
+   +(A.length?'<select id="slipF"><option value="">All slips</option>'+[['job','On an MM number'],['stock','Stock'],['bu','Business unit']].map(function(x){
+      return '<option value="'+x[0]+'"'+(slipF===x[0]?' selected':'')+'>'+x[1]+'</option>';}).join('')+'</select> ':'')
+   +(slipMay()?'<button class="btn btn-sm btn-p slipNew" data-ref="">+ Add cash slip</button>':'')+'</div></div>'
+   +(L.length?slipTable(L.slice(0,100),true)
+      +(L.length>100?dFoot('Showing the latest 100 of '+L.length+'.'):'')
+     :'<div class="empty" style="padding:20px">'+(A.length?'None in that group.':'No cash slips captured yet.')+'</div>')
+   +(A.length?dFoot(y+': '+R(sum(function(l){return perOf(l.inv_date).slice(0,4)===y&&!!l.job_ref;}))+' on MM numbers, '
+      +R(sum(function(l){return perOf(l.inv_date).slice(0,4)===y&&!l.job_ref&&normBU(l.bu)==='STOCK';}))+' into stock, '
+      +R(sum(function(l){return perOf(l.inv_date).slice(0,4)===y&&!l.job_ref&&normBU(l.bu)!=='STOCK';}))+' on business units, all excl VAT.'):'')+'</div>';
+}
+
+/* ── reading a slip ──────────────────────────────────────────────────────
+   Only a PDF that carries text can be read. A photo or an ordinary scan is
+   a picture, and the person types the figures off it. What is read is put in
+   the boxes to be checked, never saved on its own. */
+function slipParse(txt){
+  var o={},t=String(txt||'').replace(/\s+/g,' ');
+  var amt=function(s){
+    s=String(s).replace(/[R\s\u00a0]/g,'');
+    if(/,\d{2}$/.test(s))s=s.replace(/\./g,'').replace(',','.');
+    return parseFloat(s.replace(/,/g,''))||0;};
+  var N='R?\\s*(\\d{1,3}(?:[ ,\\u00a0]\\d{3})+[.,]\\d{2}|\\d+[.,]\\d{2})(?!\\d)';
+  var pick=function(L){for(var i=0;i<L.length;i++){var m=t.match(new RegExp(L[i]+'[^\\d]{0,14}'+N,'i'));if(m)return amt(m[1]);}return 0;};
+  o.total=pick(['total\\s+incl(?:usive|uding)?(?:\\s+(?:of\\s+)?vat)?','(?:grand|invoice)\\s+total','amount\\s+(?:due|payable|paid)','(?<!sub[ -]?)\\btotal(?!\\s*(?:excl|vat|items|qty))']);
+  o.vat=pick(['\\bvat(?!\\s*(?:no|reg|number))(?:\\s+amount)?(?:\\s*\\(?@?\\s*15(?:[.,]0+)?\\s*%\\)?)?']);
+  if(!(o.vat>0&&o.total>0&&o.vat<=o.total*15/115+0.05))o.vat=0;
+  var d=t.match(/\b(20\d{2})[-\/.](\d{2})[-\/.](\d{2})\b/),e=t.match(/\b(\d{2})[-\/.](\d{2})[-\/.](20\d{2})\b/);
+  var iso=d?d[1]+'-'+d[2]+'-'+d[3]:e?e[3]+'-'+e[2]+'-'+e[1]:'';
+  if(iso&&!isNaN(new Date(iso))&&iso<=td())o.date=iso;
+  var n=t.match(/(?:invoice|receipt|slip|document|doc)\s*(?:no|number|nr|#)?\.?\s*[:#]\s*([A-Z0-9][A-Z0-9\-\/]{2,20})/i);
+  if(n&&/\d/.test(n[1]))o.no=n[1];
+  return o;
+}
+function slipRead(file){
+  return new Promise(function(res){
+    if(!/\.pdf$/i.test(file.name||'')||typeof pdfjsLib==='undefined')return res({});
+    var url=URL.createObjectURL(file),end=function(x){URL.revokeObjectURL(url);res(x);};
+    try{pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';}catch(e){}
+    pdfjsLib.getDocument(url).promise.then(function(pdf){return pdf.getPage(1);})
+     .then(function(p){return p.getTextContent();})
+     .then(function(tc){end(slipParse(tc.items.map(function(x){return x.str;}).join(' ')));})
+     .catch(function(){end({});});});
+}
+
+/* ── where a part of a slip goes ─────────────────────────────────────── */
+/* where the unit's running costs stand in the month of the slip */
+function slipHint(bu,dt){
+  var p=perOf(dt||td()),st=budState(bu,p,'opex');
+  return 'Counts as '+(isCorp(bu)?'corporate':'operating')+' cost of '+esc(bu)+' for '+fdMon(p)+': '
+    +(st.hasBudget?R(st.budget)+' budgeted, '+R(st.spent)+' used so far.':'<b style="color:#B45309">no budget for that month.</b> '+R(st.spent)+' used so far.');
+}
+function slipAllocHtml(a,i,many,dt){
+  return '<div class="slipA" data-i="'+i+'" style="border:1px solid var(--border);border-radius:8px;padding:9px 11px;margin-bottom:8px">'
+   +'<div style="display:flex;gap:9px;flex-wrap:wrap;align-items:flex-end">'
+   +'<div class="mfr" style="flex:1 1 130px;margin:0"><label>Allocate to</label><select class="slT"><option value="job"'+(a.t==='job'?' selected':'')+'>MM number</option>'
+     +'<option value="stock"'+(a.t==='stock'?' selected':'')+'>Stock</option><option value="bu"'+(a.t==='bu'?' selected':'')+'>General purchase</option></select></div>'
+   +(a.t==='job'?'<div class="mfr" style="flex:1 1 130px;margin:0"><label>MM number</label><input class="slR" value="'+esc(a.ref||'')+'" placeholder="MM2001"></div>'
+     :a.t==='bu'?'<div class="mfr" style="flex:1 1 150px;margin:0"><label>Cost to business unit</label><select class="slB">'+BUS.filter(function(b){return b!=='Stock';}).map(function(b){
+        return '<option'+(a.bu===b?' selected':'')+'>'+esc(b)+'</option>';}).join('')+'</select></div>':'')
+   +'<div class="mfr" style="flex:2 1 170px;margin:0"><label>What was bought</label><input class="slD" value="'+esc(a.d||'')+'"></div>'
+   +'<div class="mfr" style="flex:0 1 130px;margin:0"><label>Excl VAT (R)</label><input class="slV" inputmode="decimal" value="'+(a.v===''||a.v===undefined?'':N2(a.v))+'"></div>'
+   +(many?'<button class="btn btn-sm slX" title="Take this part off" style="color:#9b1c1c">&times;</button>':'')+'</div>'+(a.t==='bu'?'<div class="slH" style="font-size:11px;color:var(--muted);margin-top:6px">'+slipHint(a.bu||BUS[0],dt)+'</div>':'')+'</div>';
+}
+function slipAllocRead(box,A){
+  Array.prototype.forEach.call(box.querySelectorAll('.slipA'),function(d){
+    var a=A[+d.getAttribute('data-i')],q=function(c){var e=d.querySelector(c);return e?e.value:null;};
+    if(!a)return;
+    if(q('.slR')!==null)a.ref=q('.slR').trim();
+    if(q('.slB')!==null)a.bu=q('.slB');
+    a.d=q('.slD').trim();a.v=q('.slV').trim()===''?'':slipRound(num(q('.slV')));});
+}
+/* turns one part into the columns that say where it went */
+function slipTarget(a){
+  if(a.t==='stock')return {job_ref:'',bu:'Stock'};
+  if(a.t==='bu')return a.bu?{job_ref:'',bu:a.bu}:{err:'Choose the business unit'};
+  var ref=normRef(a.ref);
+  if(!ref)return {err:'Enter the MM number, or choose Stock or General purchase'};
+  var o=findOrder(ref),l=o?null:findLead(ref);
+  if(!o&&!l)return {err:ref+' is not on the Order Book or New Business'};
+  return {job_ref:ref,bu:(o||l).bu||'',closed:isClosed(ref)};
+}
+
+/* ── capturing ───────────────────────────────────────────────────────── */
+function slipOpen(ref){
+  if(!slipMay())return toast('Your login is view only','e');
+  var files=[],A=[{t:'job',ref:ref||'',d:'',v:''}],vatTyped=false,busy=false;
+  var g=function(i){return document.getElementById(i);};
+  openM('<div class="mtitle">Add a cash slip</div>'
+   +'<div class="mfr"><label>Scanned slip (PDF or photo)</label><input type="file" id="slF" accept=".pdf,.jpg,.jpeg,.png" multiple>'
+   +'<div id="slMsg" style="font-size:12px;color:var(--muted);margin-top:4px"></div></div>'
+   +'<div class="f2"><div class="mfr"><label>Bought from</label><input id="slS" list="slSL"><datalist id="slSL">'
+     +sups.slice(0,400).map(function(s){return '<option value="'+esc(s.name)+'">';}).join('')+'</datalist></div>'
+   +'<div class="mfr"><label>Slip or invoice number</label><input id="slN" placeholder="Leave blank if there is none"></div></div>'
+   +'<div class="f2"><div class="mfr"><label>Date on the slip</label><input type="date" id="slDt" value="'+td()+'" max="'+td()+'"></div>'
+   +'<div class="mfr"><label>Slip total including VAT (R)</label><input id="slTot" inputmode="decimal"></div></div>'
+   +'<div class="f2"><div class="mfr"><label>VAT on the slip (R)</label><input id="slVat" inputmode="decimal">'
+     +'<div style="font-size:11px;color:var(--muted);margin-top:3px">Worked out at 15%. Type 0 if the slip shows no VAT.</div></div>'
+   +'<div class="mfr"><label>Cost excluding VAT</label><div id="slEx" style="font-size:18px;font-weight:700;color:var(--navy);padding-top:6px">\u2014</div></div></div>'
+   +'<div id="slBox"></div><div style="display:flex;align-items:center;gap:10px"><button class="btn btn-sm" id="slSplit">+ Split over another MM number, stock or unit</button>'
+   +'<span id="slLeft" style="font-size:12px"></span></div>'
+   +'<div class="mfoot"><button class="btn" id="slNo">Cancel</button><button class="btn btn-p" id="slGo">Save cash slip</button></div>',760);
+  var box=g('slBox');
+  var ex=function(){return slipRound(num(gv('slTot'))-num(gv('slVat')));};
+  var left=function(){
+    var s=slipRound(ex()-A.reduce(function(a,x){return a+(+x.v||0);},0)),e=g('slLeft');
+    if(!e)return s;
+    e.innerHTML=!(ex()>0)?'':Math.abs(s)<0.005?'<span style="color:#276749">Fully allocated</span>'
+      :'<b style="color:#C0392B">'+(s>0?R2(s)+' still to allocate':R2(-s)+' too much allocated')+'</b>';
+    return s;};
+  var draw=function(){box.innerHTML=A.map(function(a,i){return slipAllocHtml(a,i,A.length>1,gv('slDt'));}).join('');left();};
+  var money=function(){
+    g('slEx').textContent=ex()>0?R2(ex()):'\u2014';
+    slipAllocRead(box,A);
+    if(A.length===1){A[0].v=ex()>0?ex():'';draw();}else left();};
+  g('slTot').addEventListener('input',function(){
+    if(!vatTyped)g('slVat').value=num(gv('slTot'))>0?N2(slipRound(num(gv('slTot'))*15/115)):'';
+    money();});
+  g('slVat').addEventListener('input',function(){vatTyped=true;money();});
+  box.addEventListener('input',function(){slipAllocRead(box,A);left();});
+  box.addEventListener('change',function(e){
+    if(e.target.classList.contains('slB')){slipAllocRead(box,A);draw();return;}
+    if(!e.target.classList.contains('slT'))return;
+    slipAllocRead(box,A);A[+e.target.closest('.slipA').getAttribute('data-i')].t=e.target.value;draw();});
+  g('slDt').addEventListener('change',function(){slipAllocRead(box,A);draw();});
+  box.addEventListener('click',function(e){
+    if(!e.target.classList.contains('slX'))return;
+    slipAllocRead(box,A);A.splice(+e.target.closest('.slipA').getAttribute('data-i'),1);
+    if(A.length===1&&ex()>0)A[0].v=ex();draw();});
+  g('slSplit').addEventListener('click',function(){
+    slipAllocRead(box,A);var s=left();A.push({t:'stock',d:'',v:s>0?s:''});draw();});
+  g('slF').addEventListener('change',function(){
+    files=Array.prototype.slice.call(this.files||[]);
+    var bad=files.filter(function(f){return f.size>SLIP_MAX||!/\.(pdf|jpe?g|png)$/i.test(f.name);});
+    if(bad.length){files=[];this.value='';g('slMsg').innerHTML='<span style="color:#9b1c1c">'+esc(bad[0].name)+' cannot be used. PDF, JPG or PNG, up to 15 MB each.</span>';return;}
+    if(!files.length){g('slMsg').textContent='';return;}
+    g('slMsg').textContent='Reading '+files[0].name+'\u2026';
+    slipRead(files[0]).then(function(x){
+      if(!g('slMsg'))return;
+      var hit=[];
+      if(x.total&&!num(gv('slTot'))){g('slTot').value=N2(x.total);if(!vatTyped)g('slVat').value=N2(x.vat||slipRound(x.total*15/115));hit.push('total');}
+      if(x.date){g('slDt').value=x.date;hit.push('date');}
+      if(x.no&&!gv('slN').trim()){g('slN').value=x.no;hit.push('slip number');}
+      money();
+      g('slMsg').innerHTML=hit.length?'Read off the PDF: '+hit.join(', ')+'. <b>Check it against the slip.</b>'
+        :'Attached. This is a picture, so type the figures in from the slip.';});});
+  g('slNo').addEventListener('click',closeM);
+  draw();
+  g('slGo').addEventListener('click',function(){
+    if(busy)return;
+    slipAllocRead(box,A);
+    var sup=gv('slS').trim(),no=gv('slN').trim(),dt=gv('slDt'),tot=slipRound(num(gv('slTot'))),vat=slipRound(num(gv('slVat')));
+    if(!files.length)return toast('Attach the scanned slip first','e');
+    if(!sup)return toast('Who was it bought from?','e');
+    if(!dt||dt>td())return toast('Check the date on the slip','e');
+    if(!(tot>0))return toast('Enter the slip total','e');
+    if(vat<0||vat>slipRound(tot*15/115)+0.05)return toast('The VAT is more than 15% of that total','e');
+    var T=[];
+    for(var i=0;i<A.length;i++){
+      var x=slipTarget(A[i]);
+      if(x.err)return toast(x.err,'e');
+      if(!A[i].d)return toast('Say what was bought','e');
+      if(!(A[i].v>0))return toast('Every part of the slip needs an amount','e');
+      T.push(x);}
+    if(Math.abs(left())>=0.005)return toast('The parts must add up to '+R2(ex()),'e');
+    var twin=no?plines.filter(function(l){return normRef(l.inv_no)===normRef(no)&&String(l.supplier||'').trim().toLowerCase()===sup.toLowerCase();})[0]:null;
+    var warn=[];
+    if(twin)warn.push('<b>'+esc(no)+' from '+esc(sup)+' is already captured</b> on '+esc(slipWhere(twin))+'. Saving it again counts the cost twice.');
+    T.forEach(function(x){if(x.closed)warn.push('<b>'+esc(x.job_ref)+' is closed.</b> This will show as a variance on it.');});
+    var run=function(){
+      busy=true;var b=g('slGo');if(b){b.disabled=true;b.textContent='Saving\u2026';}
+      slipSave(files,{sup:sup,no:no,dt:dt,tot:tot,vat:vat},A,T).then(function(ref){
+        closeM();go(curTab);toast(ref+' saved, '+R2(ex_)+' excl VAT','s');
+      }).catch(function(e){busy=false;var b2=g('slGo');if(b2){b2.disabled=false;b2.textContent='Save cash slip';}
+        toast(/slip_|source|'bu'/.test(e.message||'')&&/column|schema/i.test(e.message)?'Run MM_Platform_v141_cash_slips.sql in Supabase first':e.message,'e');});};
+    var ex_=ex();
+    if(warn.length)cfm('Check before saving',warn.join('<br><br>'),run,'Save anyway');else run();
+  });
+}
+function slipDrop(paths){
+  return Promise.all(paths.map(function(p){
+    return fetch(SB+'/storage/v1/object/procurement-docs/'+p,{method:'DELETE',headers:RHDRS}).catch(function(){});}));
+}
+/* The scan goes up first. If the lines then fail, the scan is taken down
+   again, so there is never a cost without its slip. */
+function slipSave(files,s,A,T){
+  var up=[],sref='',rows=[];
+  return loadProc().then(function(){
+    var pre='CS-'+new Date().getFullYear()+'-',n=0;
+    slipLines().forEach(function(l){if(String(l.slip_ref||'').indexOf(pre)===0)n=Math.max(n,+String(l.slip_ref).slice(pre.length)||0);});
+    sref=pre+String(n+1).padStart(4,'0');
+    var p=Promise.resolve();
+    files.forEach(function(f,i){p=p.then(function(){
+      var path='cash/'+sref+'_'+Date.now()+'_'+i+'_'+f.name.replace(/[^\w.\-]+/g,'_');
+      return fetch(SB+'/storage/v1/object/procurement-docs/'+path,{method:'POST',
+        headers:{'apikey':KEY,'Authorization':'Bearer '+KEY,'Content-Type':f.type||'application/octet-stream','x-upsert':'true'},body:f})
+       .then(function(r){if(!r.ok)return r.text().then(function(t){throw new Error('The slip did not upload: '+t.slice(0,140));});
+         up.push({f:f,path:path});});});});
+    return p;
+  }).then(function(){
+    var who=(cUser&&cUser.name)||'';
+    return dbPost('procurement_lines',A.map(function(a,i){
+      return {job_ref:T[i].job_ref,bu:T[i].bu,seq:(T[i].job_ref?jobLines(T[i].job_ref).length:0)+1+i,descr:a.d,qty:1,unit_price:a.v,supplier:s.sup,
+        po_date:s.dt,actual_delivery:s.dt,inv_no:s.no||sref,inv_date:s.dt,inv_value:a.v,
+        pay_date:s.dt,pay_amount:a.v,status:'Paid',source:'cash',slip_ref:sref,slip_total:s.tot,slip_vat:s.vat,updated_by:who};}));
+  }).then(function(r){
+    rows=r||[];
+    if(rows.length!==A.length)throw new Error('The slip was not saved in full');
+    var D=[];
+    rows.forEach(function(l){up.forEach(function(u){
+      D.push({job_ref:l.job_ref||'',line_id:l.id,stage:7,doc_type:'Cash slip',file_name:u.f.name,file_path:u.path,
+        file_url:SB+'/storage/v1/object/public/procurement-docs/'+u.path,file_size:u.f.size,uploaded_by:(cUser&&cUser.name)||''});});});
+    return dbPost('procurement_docs',D);
+  }).then(function(){
+    logAudit('cash slip added','cash slip',sref,s.sup+' '+R2(s.tot-s.vat)+' excl VAT \u00b7 '+T.map(function(x){return x.job_ref||x.bu;}).join(', '));
+    return loadProc();
+  }).then(function(){return sref;},function(e){
+    /* put back what was half done */
+    return Promise.all(rows.map(function(l){return dbDel('procurement_lines','id=eq.'+encodeURIComponent(l.id)).catch(function(){});}))
+      .then(function(){return slipDrop(up.map(function(u){return u.path;}));})
+      .then(loadProc).then(function(){throw e;});});
+}
+
+/* ── moving a part, or taking it off ─────────────────────────────────── */
+function slipEdit(id){
+  var l=null;plines.forEach(function(x){if(String(x.id)===String(id))l=x;});
+  if(!l||!slipMay())return;
+  var A=[{t:l.job_ref?'job':normBU(l.bu)==='STOCK'?'stock':'bu',ref:l.job_ref||'',bu:l.bu||'',d:l.descr||'',v:slipVal(l)}];
+  openM('<div class="mtitle">'+esc(l.slip_ref||l.inv_no||'Cash slip')+' \u00b7 '+esc(l.supplier||'')+'</div>'
+   +'<div style="font-size:12px;color:var(--muted);margin-bottom:10px">'+fd(l.inv_date)+' \u00b7 slip total '+R2(num(l.slip_total))+' incl VAT. '
+   +'Change where this part goes, for example from stock to an MM number.</div><div id="slBox"></div>'
+   +'<div class="mfoot"><button class="btn btn-del" id="slDel">Delete</button><button class="btn" id="slNo">Cancel</button><button class="btn btn-p" id="slGo">Save</button></div>',760);
+  var box=document.getElementById('slBox'),draw=function(){box.innerHTML=slipAllocHtml(A[0],0,false,l.inv_date);};
+  draw();
+  box.addEventListener('change',function(e){
+    if(e.target.classList.contains('slB')){slipAllocRead(box,A);draw();return;}
+    if(!e.target.classList.contains('slT'))return;slipAllocRead(box,A);A[0].t=e.target.value;draw();});
+  document.getElementById('slNo').addEventListener('click',closeM);
+  var done=function(p,msg){p.then(loadProc).then(function(){closeM();go(curTab);toast(msg,'s');}).catch(function(e){toast(e.message,'e');});};
+  document.getElementById('slGo').addEventListener('click',function(){
+    slipAllocRead(box,A);var a=A[0],x=slipTarget(a);
+    if(x.err)return toast(x.err,'e');
+    if(!a.d)return toast('Say what was bought','e');
+    if(!(a.v>0))return toast('Enter the amount','e');
+    var sib=slipLines().filter(function(y){return y.slip_ref&&y.slip_ref===l.slip_ref&&y.id!==l.id;}).reduce(function(t,y){return t+slipVal(y);},0);
+    if(num(l.slip_total)>0&&slipRound(sib+a.v)>slipRound(num(l.slip_total)-num(l.slip_vat))+0.005)
+      return toast('That is more than the slip: '+R2(num(l.slip_total)-num(l.slip_vat))+' excl VAT','e');
+    var was=slipWhere(l)+' '+R2(slipVal(l));
+    done(dbPatch('procurement_lines','id=eq.'+encodeURIComponent(l.id),{job_ref:x.job_ref,bu:x.bu,descr:a.d,qty:1,unit_price:a.v,inv_value:a.v,pay_amount:a.v,
+        updated_by:(cUser&&cUser.name)||''})
+      .then(function(r){if(!r||!r.length)throw new Error('That slip is no longer there');
+        return slipDocs(l).length?dbPatch('procurement_docs','line_id=eq.'+encodeURIComponent(l.id),{job_ref:x.job_ref}):null;})
+      .then(function(){logAudit('cash slip changed','cash slip',l.slip_ref||'',was+' \u2192 '+(x.job_ref||x.bu)+' '+R2(a.v));}),'Cash slip updated');});
+  document.getElementById('slDel').addEventListener('click',function(){
+    var D=slipDocs(l),gone=D.filter(function(d){return !pdocs.some(function(o){return o.file_path===d.file_path&&o.line_id!==l.id;});});
+    cfm('Delete this cash purchase?',R2(slipVal(l))+' comes off '+esc(slipWhere(l))+'.'+(gone.length?' The scanned slip is deleted with it.':' The scan stays with the other parts of the slip.'),function(){
+      done(dbDel('procurement_docs','line_id=eq.'+encodeURIComponent(l.id))
+        .then(function(){return dbDel('procurement_lines','id=eq.'+encodeURIComponent(l.id));})
+        .then(function(r){if(r&&r.ok===false)throw new Error('The database did not delete it');
+          return slipDrop(gone.map(function(d){return d.file_path;}));})
+        .then(function(){logAudit('cash slip deleted','cash slip',l.slip_ref||'',slipWhere(l)+' '+R2(slipVal(l)));}),'Cash purchase deleted');});});
+}
+document.addEventListener('click',function(e){
+  if(!e.target.closest)return;
+  var b=e.target.closest('.slipNew');if(b)return slipOpen(b.getAttribute('data-ref'));
+  b=e.target.closest('.slipEd');if(b)return slipEdit(b.getAttribute('data-id'));
+  b=e.target.closest('.slipJob');if(b)return openJobFile(b.getAttribute('data-ref'),'orders');});
+document.addEventListener('change',function(e){if(e.target.id==='slipF'){slipF=e.target.value;go('buyer');}});
 
 /* ══════════════════════════════════════════════════════════════════════
    v121 — ORDER APPROVAL AND RELEASE
