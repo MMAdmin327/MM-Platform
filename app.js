@@ -1775,20 +1775,21 @@ function budLine(bu,period){
 function normBU(b){return String(b||'').trim().toUpperCase();}
 
 /* the budget for one line of one month; 0 where none was captured */
-/* v121: Corporate sells nothing and makes nothing, so it has one figure a
-   month: what head office may cost. It is kept on the operating-cost line.
-   Everywhere a unit is asked about its material budget, Corporate answers
-   with that figure instead, and measures it against everything spent on it:
-   orders and booked labour together. */
+/* Corporate sells nothing and makes nothing, so it has two figures a month.
+   Its labour sits on the labour line with everybody else's and is part of
+   the total labour budget. Everything else head office costs is on the
+   operating-cost line, with the labour taken out of it (v122). Where a unit
+   is asked about its material budget, Corporate answers with that cost
+   figure, measured against the orders placed on it. */
 var CORP='Corporate';
 function isCorp(bu){return normBU(bu)===normBU(CORP);}
 function budCell(b,line){
-  if(line==='opex'&&isCorp(b.bu))return num(b.opex)||num(b.material)+num(b.labour);
+  if(line==='opex'&&isCorp(b.bu))return num(b.opex)||num(b.material);
   return num(b[line]);
 }
 function budSpent(bu,period,line){
   if(line==='labour')return labourCostIn(bu,period);
-  if(line==='opex')return isCorp(bu)?committedIn(bu,period)+labourCostIn(bu,period):0;
+  if(line==='opex')return isCorp(bu)?committedIn(bu,period):0;
   return committedIn(bu,period);
 }
 function budFor(bu,period,line){
@@ -2132,7 +2133,7 @@ function jobBudgetStrip(ref){
    +'</div></div></div>';
 }
 
-function budName(b){return esc(b)+(isCorp(b)?'<span style="display:block;font-size:10px;font-weight:400;color:var(--muted)">all costs, orders and labour</span>':'');}
+function budName(b){return esc(b)+(isCorp(b)?'<span style="display:block;font-size:10px;font-weight:400;color:var(--muted)">running costs, labour separate</span>':'');}
 /* ── the Dashboard card ───────────────────────────────────────────────── */
 function dashBudgetBody(){
   if(!bud.length)
@@ -2173,7 +2174,7 @@ function dashBudgetBody(){
     h+='<tr><td style="font-weight:600">'+budName(b)+'</td>'
      +'<td class="num">'+R(m.budget)+'</td><td class="num">'+R(m.spent)+'</td>'
      +'<td>'+budBar(m)+'<span style="font-size:10px;color:'+m.band.colour+'">'+budDot(m,true)+' '+budPct(m.pct)+'</span></td>'
-     +(isCorp(b)?'<td class="num" style="color:#cbd5e0">\u2014</td>':'<td class="num" style="color:'+l.band.colour+'">'+budPct(l.pct)+'</td>')
+     +'<td class="num" style="color:'+l.band.colour+'">'+budPct(l.pct)+'</td>'
      +'<td class="num" style="color:'+m.ytdBand.colour+'">'+budPct(m.ytdPct)+'</td></tr>';
   });
   if(!any)h+='<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:16px">Nothing budgeted or committed this month.</td></tr>';
@@ -2270,11 +2271,14 @@ function rBudget(){
   /* ── the year in one line ── */
   /* trading units on their own; Corporate has its own figure beside them */
   var UN=BUS.filter(function(b){return !isCorp(b);});
-  var tRev=0,tMat=0,tLab=0,cMat=0,cLab=0,tCorp=budYear(CORP,FY,'opex'),cCorp=0;
+  var tRev=0,tMat=0,tLab=0,cMat=0,cLab=0,tCorp=budYear(CORP,FY,'opex'),cCorp=0,lCorp=budYear(CORP,FY,'labour');
   MS.forEach(function(p){cCorp+=budSpent(CORP,p,'opex');});
   UN.forEach(function(b){
     tRev+=budYear(b,FY,'revenue');tMat+=budYear(b,FY,'material');tLab+=budYear(b,FY,'labour');
     cMat+=committedYear(b,FY);cLab+=labourCostYear(b,FY);});
+  /* the margin is what the trading units make; Corporate comes off after */
+  var gm=tRev-tMat-tLab;
+  tLab+=lCorp;cLab+=labourCostYear(CORP,FY);
   var kpi=function(l,v,s,c){
     return '<div class="kpi"><div class="kpi-l">'+l+'</div>'
      +'<div class="kpi-v" style="color:'+(c||'var(--navy)')+'">'+v+'</div>'
@@ -2283,21 +2287,24 @@ function rBudget(){
    +kpi('Revenue budget '+FY,R(tRev),'across '+UN.length+' business unit'+(UN.length===1?'':'s'))
    +kpi('Material budget',R(tMat),R(cMat)+' committed',
         budBand(tMat>0?cMat/tMat*100:0).colour)
-   +kpi('Labour budget',R(tLab),R(cLab)+' booked',
+   +kpi('Labour budget',R(tLab),R(cLab)+' booked'+(lCorp>0?' \u00b7 '+R(lCorp)+' of the budget is Corporate':''),
         budBand(tLab>0?cLab/tLab*100:0).colour)
    +kpi('Corporate cost budget',R(tCorp),
-        tCorp>0?R(cCorp)+' spent':cCorp>0?R(cCorp)+' spent with no budget':'Not imported yet',
+        tCorp>0?R(cCorp)+' spent'+(lCorp>0?' \u00b7 labour not included':''):cCorp>0?R(cCorp)+' spent with no budget':'Not imported yet',
         budBand(tCorp>0?cCorp/tCorp*100:0).colour)
-   +kpi('Gross margin budgeted',R(tRev-tMat-tLab),
-        (tRev>0?N2((tRev-tMat-tLab)/tRev*100).replace('.',',')+'% of revenue':'—')
-        +(tCorp>0?' · '+R(tRev-tMat-tLab-tCorp)+' after corporate costs':''))
+   +kpi('Gross margin budgeted',R(gm),
+        (tRev>0?N2(gm/tRev*100).replace('.',',')+'% of revenue':'—')
+        +(tCorp+lCorp>0?' · '+R(gm-tCorp-lCorp)+' after corporate labour and costs':''))
    +'</div>';
 
   /* ── the grid ── */
   var LBL={material:'Material',labour:'Labour',revenue:'Revenue',opex:'Corporate and operating cost'};
   /* Corporate only has the one line, and it is always offered there so a
      figure can be typed in without an import */
-  var GR=budLineView==='opex'?UN.concat([CORP]):UN;
+  var GR=(budLineView==='opex'||budLineView==='labour')?UN.concat([CORP]):UN;
+  if(tCorp>0&&!lCorp&&!archived)
+    h+='<div style="background:#fffbeb;border-left:3px solid #C8891A;border-radius:0 7px 7px 0;padding:10px 14px;font-size:12px;color:#7a5b1e;margin-bottom:13px">'
+     +'<b>Corporate has no labour budget for '+FY+'.</b> If its labour is still inside the corporate cost, import the workbook again and it will be split.</div>';
   h+='<div class="card" style="margin-bottom:13px"><div class="card-hd">'
    +'<h3>'+LBL[budLineView]+' budget by business unit, '+FY+'</h3>'
    +'<div class="card-hd-r" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">'
@@ -2381,10 +2388,9 @@ function rBudgetMonth(FY,nowP,BUS){
      +'<td class="num">'+R(m.spent)+'</td>'
      +'<td class="num" style="color:'+(m.left<0?'#C0392B':'var(--text)')+'">'+R(m.left)+'</td>'
      +'<td>'+budBar(m)+'<span style="font-size:10px;color:'+m.band.colour+'">'+budDot(m,true)+' '+budPct(m.pct)+'</span></td>'
-     +(isCorp(b)?'<td colspan="3" style="text-align:center;font-size:11px;color:var(--muted)">counted in the cost figure</td>'
-      :'<td class="num">'+R(l.budget)+'</td>'
+     +'<td class="num">'+R(l.budget)+'</td>'
      +'<td class="num">'+R(l.spent)+'</td>'
-     +'<td>'+budBar(l)+'<span style="font-size:10px;color:'+l.band.colour+'">'+budDot(l,true)+' '+budPct(l.pct)+'</span></td>')
+     +'<td>'+budBar(l)+'<span style="font-size:10px;color:'+l.band.colour+'">'+budDot(l,true)+' '+budPct(l.pct)+'</span></td>'
      +'<td class="num" style="color:'+m.ytdBand.colour+'">'+budPct(m.ytdPct)
        +'<span style="display:block;font-size:10px;color:var(--muted)">'+R(m.ytdSpent)+' of '+R(m.ytdBudget)+'</span></td>'
      +'</tr>';
@@ -2948,10 +2954,26 @@ function budReadCorpSheet(rows){
         if(rx.test(l)&&cols.some(function(x){return budCellNum(row[x.c]);})){line=r;name=l;return;}}});});
   if(line===null)return {why:'no total cost line was found'
     +(totals.length?'. Lines with "total" on that sheet: '+totals.slice(0,6).join(', '):'')};
-  var sum=0,out=cols.map(function(x){var v=budCellNum((rows[line]||[])[x.c]);sum+=v;
-    return {bu:CORP,period:x.p,fy:+x.p.slice(0,4),revenue:0,material:0,labour:0,cos:0,opex:v,netprofit:0,tonnes:0};});
-  if(sum<0)out.forEach(function(r){r.opex=-r.opex;});     /* costs shown as minuses */
-  return {rows:out,line:name,
+  /* the labour line inside that total, looked for above it */
+  var LB=[];
+  [/^labour$/i,/^(total )?(labour|salaries|wages|salaries (and|&) wages)( costs?)?$/i].forEach(function(rx){
+    if(LB.length)return;
+    rows.slice(0,line).forEach(function(row,r){
+      for(var c=0;c<Math.min((row||[]).length,8);c++){
+        var l=String(row[c]===null||row[c]===undefined?'':row[c]).replace(/\s+/g,' ').replace(/[:\s]+$/,'').trim();
+        if(rx.test(l)&&cols.some(function(x){return budCellNum(row[x.c]);})){LB.push({r:r,l:l});return;}}});});
+  var at=function(r,x){return budCellNum((rows[r]||[])[x.c]);};
+  var tot=0,lab=0;
+  cols.forEach(function(x){tot+=at(line,x);if(LB.length===1)lab+=at(LB[0].r,x);});
+  var st=tot<0?-1:1,sl=lab<0?-1:1,labWhy='';            /* costs shown as minuses */
+  if(!LB.length)labWhy='no Labour line was found above it';
+  else if(LB.length>1)labWhy='there are '+LB.length+' Labour lines above it (rows '+LB.map(function(z){return z.r+1;}).join(', ')+')';
+  else if(cols.some(function(x){return sl*at(LB[0].r,x)>st*at(line,x)+0.005;}))labWhy='in some months the Labour line is larger than the total';
+  var out=cols.map(function(x){
+    var t=st*at(line,x),l=labWhy?0:sl*at(LB[0].r,x);
+    return {bu:CORP,period:x.p,fy:+x.p.slice(0,4),revenue:0,material:0,labour:l,cos:l,
+      opex:Math.round((t-l)*100)/100,netprofit:0,tonnes:0};});
+  return {rows:out,line:name,labWhy:labWhy,
     revenue:rev===null?0:cols.reduce(function(a,x){return a+budCellNum((rows[rev]||[])[x.c]);},0)};
 }
 
@@ -2985,8 +3007,8 @@ function budReadFlat(rows){
     var pick=function(k){return map[k]===undefined?0:budCellNum(row[map[k]]);};
     var mat=pick('material'), lab=pick('labour');
     if(isCorp(bu)){
-      out.push({bu:CORP,period:per,fy:+per.slice(0,4),revenue:0,material:0,labour:0,cos:0,
-        opex:pick('opex')||mat+lab,netprofit:0,tonnes:0});
+      out.push({bu:CORP,period:per,fy:+per.slice(0,4),revenue:0,material:0,labour:lab,cos:lab,
+        opex:pick('opex')||mat,netprofit:0,tonnes:0});
       continue;}
     out.push({bu:bu,period:per,fy:+per.slice(0,4),
       revenue:pick('revenue'),material:mat,labour:lab,cos:mat+lab,
@@ -3034,7 +3056,8 @@ function budImportOpen(){
    +'Takes the MMSS budget workbook exactly as it is — a sheet per business unit, '
    +'the months across row 5, the totals down column D. It reads Total Revenue, Labour and '
    +'Total cost of sales, and works material out as cost of sales less labour, the same way '
-   +'the 2027 figures were loaded. A sheet named <b>Corporate</b> is read for its total cost line.'
+   +'the 2027 figures were loaded. A sheet named <b>Corporate</b> is read for its total cost line, with its labour '
+   +'moved to the labour budget.'
    +'<br><br>It will also read a plain sheet with columns '
    +'<b>Business unit, Period, Revenue, Material, Labour, Operating costs</b> if a year was never '
    +'put together in that format.'
@@ -3148,6 +3171,9 @@ function budPreviewHtml(st,got){
    +'<b>Units:</b> '+esc(st.units.join(', '))+'.'
    +(got&&got.corp?(got.corp.rows
      ?'<br><b>Corporate costs</b> read from the line \u201c'+esc(got.corp.line)+'\u201d on the sheet '+esc(got.corp.sheet)+'.'
+      +(got.corp.labWhy?' <b style="color:#C0392B">Its labour was not split out: '+esc(got.corp.labWhy)+'.</b>'
+        :' Its labour of <b>'+st.years.map(function(y){return R(st.rows.reduce(function(a,r){return a+(isCorp(r.bu)&&r.fy===y?r.labour:0);},0))+' for '+y;}).join(', ')
+          +'</b> was taken out of it and is in the Labour total.')
       +(got.corp.revenue?' <b style="color:#C0392B">That sheet also carries '+R(got.corp.revenue)+' of revenue.</b> If it is the '
         +'whole company added together and not head office alone, cancel: its costs would be counted twice.':'')
      :st.units.indexOf(CORP)>=0?''
@@ -3286,7 +3312,7 @@ function budSaveOne(bu,per,line,v){
 function budExcel(){
   var FY=budFY||curFY(), MS=fyMonths(FY), rows=[];
   budgetBUs().forEach(function(b){
-    (isCorp(b)?['opex']:['revenue','material','labour','opex']).forEach(function(ln){
+    (isCorp(b)?['labour','opex']:['revenue','material','labour','opex']).forEach(function(ln){
       var r={bu:b,line:ln==='opex'?'Operating costs':ln.charAt(0).toUpperCase()+ln.slice(1)};
       var t=0;
       MS.forEach(function(p){var v=budFor(b,p,ln);r[p]=Math.round(v);t+=v;});
