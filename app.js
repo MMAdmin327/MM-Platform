@@ -3,7 +3,10 @@ var KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im
 var RHDRS={'apikey':KEY,'Authorization':'Bearer '+KEY};
 var WHDRS={'apikey':KEY,'Authorization':'Bearer '+KEY,'Content-Type':'application/json','Prefer':'return=representation'};
 var BUS=['Fabrication','Construction','Projects','Pumps','TMM','Motors','Wear Protection','Mining Supplies','Laser Cutting','Consumables','PPE','Stock','Draughting','Corporate'];
-function buScoped(){return !!(cUser&&(cUser.role==='HOD'||cUser.role==='End User'));}
+function buScoped(){
+  var a=accRow();if(a&&(a.full_access===true||a.all_units===true))return false;
+  return !!(cUser&&(cUser.role==='HOD'||cUser.role==='End User'));
+}
 
 /* ── The Dashboard ───────────────────────────────────────────────────────
    It carries what every job made, what every hour of labour cost and what
@@ -16,6 +19,7 @@ function buScoped(){return !!(cUser&&(cUser.role==='HOD'||cUser.role==='End User
 var DASH_LOGINS=['martin','tian','draughting','finance'];
 function canDash(){
   if(!cUser)return false;
+  var a=accTab('dash');if(a!==undefined)return a;      /* v126: the access list decides */
   if(DASH_LOGINS.indexOf(String(cUser.u||'').toLowerCase())>=0)return true;
   if(cUser.canDash===true)return true;
   var me=(typeof euSelf==='function')?euSelf():null;
@@ -41,11 +45,18 @@ function canDashRates(){return canDash();}
 var EST_LOGINS=['martin','tian','draughting','finance','kim','estimating'];
 function canEst(){
   if(!cUser)return false;
+  var a=accTab('est');if(a!==undefined)return a;
   if(EST_LOGINS.indexOf(cUser.u)>=0)return true;
   return cUser.canEst===true||(euSelf()||{}).can_est===true;
 }
 /* Where somebody who has no Dashboard should land instead. */
 function homeTab(){
+  var a=accRow(),h=homeTabOld();
+  if(!a||accTab(h))return h;
+  var L=ACC_TABS.map(function(x){return x[0];}).filter(accTab);
+  return L.indexOf('wip')>=0?'wip':L[0]||'none';
+}
+function homeTabOld(){
   if(canDash())return 'dash';
   if(cUser&&cUser.role==='End User')return 'wip';
   if(cUser&&cUser.role==='Buyer')return 'buyer';
@@ -54,7 +65,10 @@ function homeTab(){
   return 'orders';
 }
 /* unrestricted: sees Finance, Job Costing, Labour Rates and Break-even */
-function canAll(){return !!(cUser&&(cUser.full===true||cUser.role==='CEO'||cUser.role==='Finance'));}
+function canAll(){
+  var a=accRow();if(a)return a.full_access===true;
+  return !!(cUser&&(cUser.full===true||cUser.role==='CEO'||cUser.role==='Finance'));
+}
 /* Keeping the labour rates and booking production is its own job. Johan runs
    production: he is not a WIP owner, but he maintains the rates, writes the
    Work Instructions and books the tonnage. can_labour on the end-user record
@@ -74,7 +88,7 @@ function canCaptureProd(){return canUpdateWIP()||canLabour();}
    have it. Everyone else sees the same WIP, read only. */
 function canUpdateWIP(){
   if(!cUser)return false;
-  if(cUser.role==='CEO'||cUser.full===true)return true;   /* Martin, Tian */
+  if(cUser.role==='CEO'||cUser.full===true||accFull())return true;   /* Martin, Tian */
   /* The right belongs to the PERSON, not to the door they came in through.
      Whichever way they signed in, if the platform can tell who they are on
      the end-user register, that record decides. A shared role login that
@@ -244,7 +258,7 @@ function loadAll(){
   return Promise.all([dbGetAll('leads'),dbGetAll('orders'),dbGetAll('supplier_pos'),dbGetAll('invoices'),dbGet('labour_rates').catch(function(){return[];}),dbGetAll('work_instructions').catch(function(){return[];}),dbGet('month_settings').catch(function(){return[];}),dbGetAll('planner_items').catch(function(){return[];}),dbGetAll('drawings').catch(function(){return[];}),dbGet('bep_data').catch(function(){return[];}),dbGet('projects').catch(function(){return[];}),dbGet('site_instructions').catch(function(){return[];}),dbGet('progress_claims').catch(function(){return[];})]).then(function(res){
     leads=res[0];orders=res[1];spos=res[2];jcs=[];invs=res[3];lrates=(res[4]||[]).map(lrNow);wis=res[5]||[];msettings=res[6]||[];planr=(res[7]||[]).sort(function(a,b){return (+a.seq||0)-(+b.seq||0);});drws=res[8]||[];bepd=res[9]||[];projects=res[10]||[];sis=res[11]||[];pclaims=res[12]||[];
     return Promise.all([loadProc(),loadFin(),loadEU(),loadHO(),loadFleet(),loadFab(),
-      loadProcess(),loadLday(),loadClose(),loadBudget(),loadLaser(),loadOrdAppr()]);
+      loadProcess(),loadLday(),loadClose(),loadBudget(),loadLaser(),loadOrdAppr(),loadAccess()]);
   }).then(function(){
     mxClear();
     sync(false,'Live');
@@ -291,7 +305,7 @@ function doLogin(){
 
 function logout(){
   try{sessionStorage.removeItem('mm');}catch(e){}
-  cUser=null;closeM();
+  cUser=null;accReady=false;closeM();
   apv.items=[];apv.bad=[];apv.at=0;apv.seq++;apvPaint();
   document.getElementById('app').style.display='none';
   document.getElementById('login').style.display='flex';
@@ -301,16 +315,9 @@ function logout(){
 
 function applyTabRights(){
   if(!cUser)return;
-  var isHOD=buScoped();
-  var show=function(id,on){var e=document.getElementById(id);if(e)e.style.display=on?'':'none';};
-  show('dashTab',canDash());
-  show('budgetTab',canBudgetView());
-  show('laserTab',canLaser());
-  show('estTab',canEst());
-  show('finTab',!isHOD);
-  show('lratesTab',!isHOD||canLabour());     /* whoever keeps the rates */
-  show('euTab',cUser.role!=='End User');
-  show('usageTab',true);
+  /* until the access list has been read there is nothing to go on */
+  document.querySelectorAll('.nbtn[data-tab]').forEach(function(b){
+    b.style.display=accReady&&accMay(b.getAttribute('data-tab'))?'':'none';});
   apvPaint();
 }
 
@@ -334,7 +341,7 @@ function launch(){
      sign-in, so they are applied again once it has loaded. Without that a
      right carried on someone's record never opened its tab. */
   loadAll().then(function(){
-    applyTabRights();
+    accReady=true;applyTabRights();
     var t=homeTab();
     document.querySelectorAll('.nbtn').forEach(function(x){
       x.classList.toggle('active',x.getAttribute('data-tab')===t);});
@@ -563,6 +570,7 @@ function go(tab){
   mxClear();
   /* hiding the button is not the control — this is. Anything that routes
      to the Dashboard goes through here, so one check covers the lot. */
+  if(accTab(tab)===false)tab=homeTab();
   if(tab==='dash'&&!canDash())tab=homeTab()==='dash'?'orders':homeTab();
   if(tab==='budget'&&!canBudgetView())tab=(homeTab()==='budget'?'orders':homeTab());
   if(tab==='laser'&&!canLaser())tab=(homeTab()==='laser'?'orders':homeTab());
@@ -575,7 +583,7 @@ function go(tab){
   if(tab!=='est'){
     var _fyb=['orders','leads','wi','fin','buyer','dash','budget'].indexOf(tab)>=0
       ? fyBanner() : '';
-    body.innerHTML=_fyb+(renders[tab]?renders[tab]():'');
+    body.innerHTML=_fyb+(renders[tab]?renders[tab]():tab==='none'?'<div class="empty">Nothing has been opened for you yet. Ask Tian or Martin.</div>':'');
     fyBannerBind();
   }
   paintFY();
@@ -1338,7 +1346,7 @@ function rDeliveryView(){
    not: how far through the month the business paid for itself. */
 function dashBepOK(){
   /* the same gate the report uses — the money view is wider than this */
-  return !!(cUser&&(cUser.role==='CEO'||cUser.role==='Finance'||cUser.full===true));
+  return canAll();
 }
 function dashBepFig(y,m,bu){
   var rec=bepRec(y,m,bu);
@@ -1932,6 +1940,7 @@ function budIfAdded(bu,period,amount,line){
    job file. */
 function canBudgetView(){
   if(!cUser)return false;
+  var a=accTab('budget');if(a!==undefined)return a;
   if(BUDGET_LOGINS.indexOf(String(cUser.u||'').toLowerCase())>=0)return true;
   if(cUser.canBudget===true)return true;
   var me=(typeof euSelf==='function')?euSelf():null;
@@ -3940,6 +3949,7 @@ function adhocBadge(n){
 }
 function canLaser(){
   if(!cUser)return false;
+  var a=accTab('laser');if(a!==undefined)return a;
   if(LASER_LOGINS.indexOf(String(cUser.u||'').toLowerCase())>=0)return true;
   if(cUser.canLaser===true)return true;
   var me=(typeof euSelf==='function')?euSelf():null;
@@ -8328,7 +8338,7 @@ function wiRowCost(w,e){
     if(h)t+=h*rateOn(r,mon?fdAdd(mon,k):td());});
   return t;
 }
-function canLRates(){return canAll()||canLabour();}
+function canLRates(){var a=accTab('lrates');return a!==undefined?a:canAll()||canLabour();}
 function lrDay(v){return v?fd(String(v).slice(0,10)):'<span style="color:#cbd5e0">—</span>';}
 /* a moment, on the reader's own clock rather than in UTC */
 function lrWhen(v){var d=v?new Date(v):null;return d&&!isNaN(d.getTime())?fd(dstr(d)):'—';}
@@ -9791,36 +9801,42 @@ function onSubJobMasterChange(){
 function rReports(){
   return '<div class="card"><div class="card-hd"><h3>Reports</h3></div>'
   +'<div class="agrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;padding:17px">'
-  +'<button class="report-card" id="rptWipBtn" style="background:#fff;border:1px solid var(--blue);border-radius:10px;padding:20px;text-align:left;cursor:pointer;transition:box-shadow .2s;box-shadow:0 1px 3px rgba(0,0,0,.05)">'
+  +(accReport('wip')?'<button class="report-card" id="rptWipBtn" style="background:#fff;border:1px solid var(--blue);border-radius:10px;padding:20px;text-align:left;cursor:pointer;transition:box-shadow .2s;box-shadow:0 1px 3px rgba(0,0,0,.05)">'
   +'<div style="font-size:28px;margin-bottom:8px">&#128196;</div>'
   +'<div style="font-size:13px;font-weight:700;color:var(--navy);margin-bottom:4px">WIP Executive Summary</div>'
   +'<div style="font-size:11px;color:#718096">Branded PDF of every live job \u2014 headline position, ageing, business units, exceptions, money, then the detailed register with full PO and invoice traceability per line.</div>'
-  +'</button>'
-  +'<button class="report-card" id="rptLabourBtn" style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:20px;text-align:left;cursor:pointer;transition:box-shadow .2s;box-shadow:0 1px 3px rgba(0,0,0,.05)">'
+  +'</button>':'')
+  +(accReport('labour')?'<button class="report-card" id="rptLabourBtn" style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:20px;text-align:left;cursor:pointer;transition:box-shadow .2s;box-shadow:0 1px 3px rgba(0,0,0,.05)">'
   +'<div style="font-size:28px;margin-bottom:8px">👷</div>'
   +'<div style="font-size:13px;font-weight:700;color:var(--navy);margin-bottom:4px">Labour Efficiency Report</div>'
   +'<div style="font-size:11px;color:#718096">Available vs worked hours per employee per month. Identifies productivity and standing time patterns.</div>'
-  +'</button>'
-  +'<button class="report-card" id="rptProdBtn" style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:20px;text-align:left;cursor:pointer;transition:box-shadow .2s;box-shadow:0 1px 3px rgba(0,0,0,.05)">'
+  +'</button>':'')
+  +(accReport('prod')?'<button class="report-card" id="rptProdBtn" style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:20px;text-align:left;cursor:pointer;transition:box-shadow .2s;box-shadow:0 1px 3px rgba(0,0,0,.05)">'
   +'<div style="font-size:28px;margin-bottom:8px">&#9874;</div>'
   +'<div style="font-size:13px;font-weight:700;color:var(--navy);margin-bottom:4px">Production Report</div>'
   +'<div style="font-size:11px;color:#718096">KG produced vs target for Fabrication teams and Laser Cutting. Shows KG per hour.</div>'
-  +'</button>'
-  +'<button class="report-card" id="rptBepBtn" style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:20px;text-align:left;cursor:pointer;transition:box-shadow .2s;box-shadow:0 1px 3px rgba(0,0,0,.05)">'
+  +'</button>':'')
+  +(accReport('bep')?'<button class="report-card" id="rptBepBtn" style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:20px;text-align:left;cursor:pointer;transition:box-shadow .2s;box-shadow:0 1px 3px rgba(0,0,0,.05)">'
   +'<div style="font-size:28px;margin-bottom:8px">&#128200;</div>'
   +'<div style="font-size:13px;font-weight:700;color:var(--navy);margin-bottom:4px">Break-even Analysis</div>'
   +'<div style="font-size:11px;color:#718096">Revenue against break-even per business unit, with profit and loss zones. CEO and Finance only.</div>'
-  +'</button>'
-  +'<button class="report-card" id="rptBuBtn" style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:20px;text-align:left;cursor:pointer;transition:box-shadow .2s;box-shadow:0 1px 3px rgba(0,0,0,.05)">'
+  +'</button>':'')
+  +(accReport('bu')?'<button class="report-card" id="rptBuBtn" style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:20px;text-align:left;cursor:pointer;transition:box-shadow .2s;box-shadow:0 1px 3px rgba(0,0,0,.05)">'
   +'<div style="font-size:28px;margin-bottom:8px">📊</div>'
   +'<div style="font-size:13px;font-weight:700;color:var(--navy);margin-bottom:4px">BU Performance Report</div>'
   +'<div style="font-size:11px;color:#718096">Every business unit on one page \u2014 what it sold, what it invoiced, what it still carries in the WIP, and for the units that fabricate, the tonnage and the hours behind it.</div>'
-  +'</button>'
+  +'</button>':'')
+  +(accReport('onboard')?'<button class="report-card" id="rptOnbBtn" style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:20px;text-align:left;cursor:pointer;transition:box-shadow .2s;box-shadow:0 1px 3px rgba(0,0,0,.05)">'
+  +'<div style="font-size:28px;margin-bottom:8px">&#128203;</div>'
+  +'<div style="font-size:13px;font-weight:700;color:var(--navy);margin-bottom:4px">Onboarding</div>'
+  +'<div style="font-size:11px;color:#718096">New employees and what is still outstanding on each: papers, safety, payroll and access.</div>'
+  +'</button>':'')
   +'</div></div>'
   +'<div id="reportContent"></div>';
 }
 
 function rLabourReport(){
+  if(accStop('labour'))return;
   var now=new Date();
   var selMonth=document.getElementById('rptMonth')?+document.getElementById('rptMonth').value:now.getMonth();
   var selYear=document.getElementById('rptYear')?+document.getElementById('rptYear').value:now.getFullYear();
@@ -10068,6 +10084,7 @@ function empTeam(name){for(var i=0;i<lrates.length;i++){if(lrates[i].emp_name===
 /* empBU is defined once, further down, matching the name case-insensitively. */
 
 function rProdReport(){
+  if(accStop('prod'))return;
   var now=new Date();
   var selMonth=document.getElementById('prdMonth')?+document.getElementById('prdMonth').value:now.getMonth();
   var selYear=document.getElementById('prdYear')?+document.getElementById('prdYear').value:now.getFullYear();
@@ -11895,6 +11912,7 @@ function prodFabBind(y,m){
 var buPerfMonth=null,buPerfYear=null;
 
 function rBUPerf(){
+  if(accStop('bu'))return;
   var now=new Date();
   if(buPerfMonth===null)buPerfMonth=now.getMonth();
   if(buPerfYear===null)buPerfYear=now.getFullYear();
@@ -12120,7 +12138,8 @@ function bepFigures(y,m,bu){
 }
 
 function rBEP(){
-  var canView=canAll();
+  if(accStop('bep'))return;
+  var canView=canAll()||!!(accRow()&&accReport('bep'));
   if(!canView){var rc0=document.getElementById('reportContent');if(rc0)rc0.innerHTML='<div class="card" style="margin-top:14px"><div class="empty">Break-even analysis is restricted to CEO and Finance.</div></div>';return;}
 
   var now=new Date();
@@ -15754,7 +15773,8 @@ document.addEventListener('click',function(e){
   if(tid==='addLRBtn'){oLR(null);return;}
   if(tid==='impLRBtn'){lrPick();return;}
   if(tid==='expLRBtn'){lrExport();return;}
-  if(tid==='rptWipBtn'){wipReport(true);return;}
+  if(tid==='rptWipBtn'){if(!accStop('wip'))wipReport(true);return;}
+  if(tid==='rptOnbBtn'){rOnboard();return;}
   if(tid==='rptLabourBtn'){rLabourReport();return;}
   if(tid==='rptProdBtn'){rProdReport();return;}
   if(tid==='rptBepBtn'){rBEP();return;}
@@ -19697,6 +19717,7 @@ function rEndUsers(){
      +(alog.length?'last '+stampAgo(alog[0].created_at):'nothing yet')+'</div></div>'
    +'</div>';
 
+  h+=rAccess();
   h+='<div class="card"><div class="card-hd"><h3>End user register <span id="euCnt" style="font-weight:400;color:var(--muted);font-size:11px"></span></h3>'
    +'<div class="card-hd-r">'+mailSelect('euMode')
    +'<button class="btn btn-p btn-sm" id="euAdd">+ Add end user</button>'
@@ -19964,10 +19985,10 @@ function euPickBind(){
     b.addEventListener('click',function(){
       euPick.splice(+b.getAttribute('data-i'),1);redraw();});});
 }
-function oEndUser(id){
+function oEndUser(id,pre){
   var u=null;eusers.forEach(function(x){if(x.id===id)u=x;});
   var isNew=!u;
-  u=u||{name:'',email:'',phone:'',bu:'',bu2:'',job_title:'',can_edit:true,notify:true,active:true,access_code:'',notes:''};
+  u=u||{name:(pre&&pre.name)||'',email:(pre&&pre.email)||'',phone:'',bu:'',bu2:'',job_title:'',can_edit:true,notify:true,active:true,access_code:'',notes:''};
   var buSel=function(idd,val){
     return '<select id="'+idd+'"><option value="">— none —</option>'
      +BUS.map(function(b){return '<option'+(val===b?' selected':'')+'>'+b+'</option>';}).join('')+'</select>';};
@@ -19990,7 +20011,7 @@ function oEndUser(id){
    +'<div class="mfr" style="margin-bottom:7px"><label>Access code — leave blank for notification only</label>'
    +'<input id="euC" value="'+esc(u.access_code||'')+'" placeholder="e.g. Pumps#2026"></div>'
    +'<div style="font-size:11px;color:#2c5282;line-height:1.55">With a code they sign in with their email address '
-   +'(or the part before the @) and that code. They see only their own business units, and every change they make is '
+   +'(or the part before the @) and that code. What they can open is set under Who can open what, and every change they make is '
    +'time stamped against their name in the change log.</div></div>'
    +'<div class="f2">'
    +'<div class="mfr"><label>Can edit on the platform</label><select id="euCE">'
@@ -20047,6 +20068,7 @@ function oEndUser(id){
     var chg=[];
     if(!isNew)['name','job_title','email','phone','bu','bu2','access_code','can_edit','notify','active'].concat('can_order_approve' in b?['can_order_approve']:[]).forEach(function(k){
       var was=u[k]===undefined?'':u[k],now=b[k];
+      if(k==='access_code'){if(String(was)!==String(now))chg.push('access code '+(now?'changed':'removed'));return;}
       if(String(was)!==String(now))chg.push(k.replace(/_/g,' ')+': '+(String(was)||'blank')+' → '+(String(now)||'blank'));});
     var q=isNew?dbPost('end_users',[b]):dbPatch('end_users','id=eq.'+id,b);
     q.then(function(){return logAudit(isNew?'end user added':'end user updated','end user',b.name,
@@ -23814,6 +23836,323 @@ function sageCommit(){
      .catch(function(e){toast(e.message,'e');});
   },'Import');
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+   v126 — WHO CAN OPEN WHAT
+   One row per person on user_access: full access, or a list of tabs and a
+   list of reports. A row decides completely. Somebody without a row keeps
+   the rules the platform has always used for their login.
+
+   Martin and Tian are not on it. They hold everything by their login, they
+   are the only two who may change it, and so nobody can be locked out of the
+   screen that would let them back in.
+
+   It decides what a person can OPEN. The named rights stay where they are:
+   who approves a quote, an overspend, a nest or an order, who signs quality,
+   who sets a budget figure. Opening a tab does not hand anybody those.
+
+   This is the front door, not a vault: it is enforced in the browser.
+   ══════════════════════════════════════════════════════════════════════ */
+var accs=[], accMissing=false, accReady=false;
+var ACC_OWNERS=['martin','tian'];
+var ACC_TABS=[['dash','Dashboard'],['leads','New Business'],['est','Estimator'],['orders','Order Book'],['buyer','Buyer Sheet'],
+  ['fin','Finance'],['budget','Budget'],['projects','Projects'],['planner','Planner'],['wip','WIP'],['lrates','Labour Rates'],
+  ['drawings','Drawings'],['laser','Laser Optimizer'],['reports','Reports'],['wi','Work Instructions'],['fleet','Fleet'],
+  ['catalogue','Catalogue'],['suppliers','Suppliers'],['endusers','End Users'],['usage','Usage']];
+var ACC_REPORTS=[['wip','WIP Executive Summary'],['labour','Labour Efficiency'],['prod','Production'],['bep','Break-even'],
+  ['bu','BU Performance'],['onboard','Onboarding']];
+/* the MM number's own page has no tab: it opens from any of these */
+var ACC_JOB=['leads','orders','buyer','fin','projects','planner','wip','wi'];
+
+function accList(v){return String(v||'').split(',').map(function(x){return x.trim().toLowerCase();}).filter(Boolean);}
+function loadAccess(){
+  return dbGetAll('user_access').then(function(r){accs=r||[];accMissing=false;})
+    .catch(function(e){console.warn('user_access:',e&&e.message);if(!accs.length)accMissing=true;});
+}
+/* only the two platform logins, never somebody whose email starts the same */
+function accOwner(){
+  return !!cUser&&cUser.role!=='End User'&&ACC_OWNERS.indexOf(String(cUser.u||'').toLowerCase())>=0;}
+function accRow(){
+  if(!cUser||accOwner())return null;
+  var u=String(cUser.u||'').toLowerCase(),mails=[String(cUser.email||'').toLowerCase()],hit=null;
+  /* a shared login that the register has given to a person is that person */
+  eusers.forEach(function(e){
+    if(e.active!==false&&((cUser.euid&&e.id===cUser.euid)||(cUser.role!=='End User'&&u&&String(e.login||'').toLowerCase()===u)))
+      mails.push(String(e.email||'').toLowerCase());});
+  mails=mails.filter(Boolean);
+  /* Martin or Tian signed in by email and code: everything is open, but the
+     access list itself still asks for their platform login */
+  if(cUser.role==='End User'&&ACC_OWNERS.some(function(o){return mails.indexOf(o+'@mineminerals.co.za')>=0;}))
+    return {name:cUser.name,full_access:true,tabs:'',reports:''};
+  accs.forEach(function(a){if(!hit&&a.email&&mails.indexOf(String(a.email).toLowerCase())>=0)hit=a;});
+  if(!hit&&cUser.role!=='End User'&&u){
+    accs.forEach(function(a){if(!hit&&accList(a.logins).indexOf(u)>=0)hit=a;});
+    if(!hit)accs.forEach(function(a){if(!hit&&String(a.email||'').toLowerCase().split('@')[0]===u)hit=a;});
+  }
+  return hit;
+}
+function accFull(){var a=accRow();return !!(a&&a.full_access===true);}
+/* true or false when a row decides it, undefined when the old rules do */
+function accTab(t){
+  var a=accRow();if(!a)return undefined;
+  if(a.full_access===true)return true;
+  var L=accList(a.tabs);
+  if(t==='job'||t==='jc')return ACC_JOB.some(function(x){return L.indexOf(x)>=0;});
+  return L.indexOf(t)>=0;
+}
+function accMay(t){
+  var a=accTab(t);
+  if(a!==undefined)return a;
+  if(t==='dash')return canDash();
+  if(t==='budget')return canBudgetView();
+  if(t==='laser')return canLaser();
+  if(t==='est')return canEst();
+  if(t==='fin')return !buScoped();
+  if(t==='lrates')return !buScoped()||canLabour();
+  if(t==='endusers')return !!cUser&&cUser.role!=='End User';
+  return true;
+}
+function accReport(r){
+  if(accOwner())return true;
+  var a=accRow();
+  if(!a)return r!=='onboard';         /* people's papers: only where it is given */
+  if(a.full_access===true)return true;
+  return accList(a.tabs).indexOf('reports')>=0&&accList(a.reports).indexOf(r)>=0;
+}
+function accStop(r){
+  if(accReport(r))return false;
+  toast('That report is not on your access','i');return true;}
+
+/* ── the screen ──────────────────────────────────────────────────────── */
+/* how, if at all, this person gets in */
+function accSignIn(a){
+  var mail=String(a.email||'').toLowerCase(),L=accList(a.logins);
+  if(mail)L.push(mail.split('@')[0]);
+  var fix=USERS.filter(function(x){return L.indexOf(x.u)>=0;})[0];
+  var reg=eusers.filter(function(e){return mail&&String(e.email||'').toLowerCase()===mail;})[0];
+  var own=reg&&reg.active!==false&&!!String(reg.access_code||'').trim();
+  return {fix:fix,reg:reg,own:own,ok:!!(fix||own),
+    noUnits:!!(own&&!fix&&a.full_access!==true&&a.all_units!==true&&!euBUs(reg).length)};
+}
+function accNames(keys,all){
+  return all.filter(function(x){return keys.indexOf(x[0])>=0;}).map(function(x){return x[1];});}
+function rAccess(){
+  if(!accOwner())return '';
+  var h='<div class="card" id="accCard"><div class="card-hd"><h3>Who can open what</h3><div class="card-hd-r">'
+    +(accMissing?'':'<button class="btn btn-sm btn-p" id="accNew">+ Add person</button>')+'</div></div>';
+  if(accMissing)return h+'<div class="empty">Run MM_Platform_v142_access_onboarding.sql in Supabase to switch this on.</div></div>';
+  var L=accs.slice().sort(function(a,b){return String(a.name).localeCompare(String(b.name));});
+  h+='<div class="tw"><table><thead><tr><th>Person</th><th>Signs in with</th><th>Can open</th><th></th></tr></thead><tbody>'
+   +'<tr><td style="font-weight:600">Martin Spies</td><td>login martin</td><td><span class="badge b-done">Everything</span></td><td></td></tr>'
+   +'<tr><td style="font-weight:600">Tian Joubert</td><td>login tian</td><td><span class="badge b-done">Everything</span></td><td></td></tr>'
+   +L.map(function(a){
+     var s=accSignIn(a),T=accNames(accList(a.tabs),ACC_TABS),P=accNames(accList(a.reports),ACC_REPORTS);
+     return '<tr><td style="font-weight:600">'+esc(a.name)+(a.email?'<div style="font-size:11px;font-weight:400;color:var(--muted)">'+esc(a.email)+'</div>':'')+'</td>'
+      +'<td style="font-size:12px">'+[s.fix?'login '+esc(s.fix.u):'',s.own?'email and access code':''].filter(Boolean).join('<br>')
+      +(s.ok?'':'<span class="badge b-lost">cannot sign in yet</span> <button class="btn btn-sm accSet" data-id="'+esc(a.id)+'">Set up</button>')
+      +(s.noUnits?'<div style="color:#B45309;font-size:11px">no business unit on the register</div>':'')+'</td>'
+      +'<td style="white-space:normal;max-width:560px">'+(a.full_access===true?'<span class="badge b-done">Full access</span>'
+        :T.length?T.map(function(x){return '<span class="badge b-bu" style="margin:1px 3px 1px 0">'+x+'</span>';}).join('')
+          +(accList(a.tabs).indexOf('reports')>=0?'<div style="font-size:11px;color:var(--muted);margin-top:4px">Reports: '+(P.length?P.join(', '):'none chosen')+'</div>':'')
+          +(a.all_units===true?'<div style="font-size:11px;color:var(--muted);margin-top:4px">Sees every business unit</div>':'')
+        :'<span class="badge b-lost">nothing</span>')+'</td>'
+      +'<td><button class="btn btn-sm accEd" data-id="'+esc(a.id)+'">Change</button></td></tr>';}).join('')
+   +'</tbody></table></div>';
+  /* logins nobody on the list answers for */
+  var free=USERS.filter(function(x){return ACC_OWNERS.indexOf(x.u)<0&&!accs.some(function(a){
+    return accList(a.logins).indexOf(x.u)>=0||String(a.email||'').toLowerCase().split('@')[0]===x.u;});}).map(function(x){return x.u;});
+  return h+dFoot((free.length?'Logins not on this list, which keep their old access: <b>'+esc(free.join(', '))+'</b>. ':'')
+    +'A change applies the next time the person signs in or refreshes. Full access opens every tab and lets the person update the WIP, '
+    +'release held jobs and close or reopen a job file. It does not change who approves, who signs quality, or who may set budget figures.')+'</div>';
+}
+function accEdit(id){
+  if(!accOwner())return;
+  var a=null;accs.forEach(function(x){if(String(x.id)===String(id))a=x;});
+  var isNew=!a;a=a||{name:'',email:'',logins:'',full_access:false,tabs:'',reports:'',all_units:false};
+  var T=accList(a.tabs),P=accList(a.reports),g=function(i){return document.getElementById(i);};
+  var box=function(cls,k,l,on){return '<label style="display:flex;align-items:center;gap:7px;font-size:13px;padding:5px 0;cursor:pointer">'
+    +'<input type="checkbox" class="'+cls+'" value="'+k+'"'+(on?' checked':'')+'> '+l+'</label>';};
+  var grid='display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:0 12px';
+  openM('<div class="mtitle">'+(isNew?'Add a person':esc(a.name)+' \u2014 access')+'</div>'
+   +'<div class="f2"><div class="mfr"><label>Name</label><input id="acN" value="'+esc(a.name)+'"></div>'
+   +'<div class="mfr"><label>Email they sign in with</label><input id="acE" value="'+esc(a.email||'')+'" placeholder="name@mineminerals.co.za"></div></div>'
+   +'<div class="mfr"><label>Platform login, if they use one</label><input id="acL" value="'+esc(a.logins||'')+'" placeholder="e.g. sales1">'
+   +'<div style="font-size:11px;color:var(--muted);margin-top:3px">Separate more than one with a comma.</div></div>'
+   +(isNew&&accs.length?'<div class="mfr"><label>Start from the access of</label><select id="acC"><option value="">\u2014 blank \u2014</option>'
+     +accs.map(function(x){return '<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>';}).join('')+'</select></div>':'')
+   +'<div style="border:1px solid var(--border);border-radius:8px;padding:9px 13px;margin-bottom:12px">'
+   +'<label style="display:flex;align-items:center;gap:7px;font-weight:600;font-size:13px;cursor:pointer"><input type="checkbox" id="acF"'+(a.full_access===true?' checked':'')+'> Full access, every tab and report</label></div>'
+   +'<div id="acPart"><div style="font-size:12px;font-weight:700;margin-bottom:3px">Tabs</div><div style="'+grid+'">'
+   +ACC_TABS.map(function(x){return box('acT',x[0],x[1],T.indexOf(x[0])>=0);}).join('')+'</div>'
+   +'<div id="acRep"><div style="font-size:12px;font-weight:700;margin:10px 0 3px">Inside Reports</div><div style="'+grid+'">'
+   +ACC_REPORTS.map(function(x){return box('acR',x[0],x[1],P.indexOf(x[0])>=0);}).join('')+'</div></div>'
+   +'<label style="display:flex;align-items:flex-start;gap:7px;font-size:13px;margin-top:12px;cursor:pointer"><input type="checkbox" id="acU"'+(a.all_units===true?' checked':'')+' style="margin-top:3px">'
+   +'<span>Sees every business unit<span style="display:block;font-size:11px;color:var(--muted)">Otherwise somebody signing in from the End User register only sees their own units in the Planner, Work Instructions, Finance and Dashboard.</span></span></label></div>'
+   +'<div class="mfoot">'+(isNew?'':'<button class="btn btn-del" id="acDel">Remove</button>')
+   +'<button class="btn" id="acNo">Cancel</button><button class="btn btn-p" id="acGo">Save</button></div>',700);
+  var all=function(c){return Array.prototype.slice.call(document.querySelectorAll('.'+c));};
+  var vis=function(){
+    g('acPart').style.display=g('acF').checked?'none':'';
+    g('acRep').style.display=all('acT').some(function(x){return x.value==='reports'&&x.checked;})?'':'none';};
+  vis();g('acPart').addEventListener('change',vis);g('acF').addEventListener('change',vis);
+  if(g('acC'))g('acC').addEventListener('change',function(){
+    var s=null,v=this.value;accs.forEach(function(x){if(String(x.id)===v)s=x;});if(!s)return;
+    g('acF').checked=s.full_access===true;g('acU').checked=s.all_units===true;
+    all('acT').forEach(function(x){x.checked=accList(s.tabs).indexOf(x.value)>=0;});
+    all('acR').forEach(function(x){x.checked=accList(s.reports).indexOf(x.value)>=0;});vis();});
+  g('acNo').addEventListener('click',closeM);
+  var after=function(p,msg){p.then(loadAccess).then(function(){closeM();applyTabRights();go('endusers');toast(msg,'s');}).catch(function(e){toast(e.message,'e');});};
+  if(g('acDel'))g('acDel').addEventListener('click',function(){
+    var s=accSignIn(a);
+    cfm('Take '+esc(a.name)+' off the list?',s.ok?'They can still sign in, with the access their login had before this list. To stop them signing in, remove their access code under End Users.'
+      :'They cannot sign in at the moment.',function(){
+      after(dbDel('user_access','id=eq.'+encodeURIComponent(a.id)).then(function(r){if(r&&r.ok===false)throw new Error('The database did not remove it');
+        return logAudit('access removed','user access',a.name,'back to the old rules');}),a.name+' taken off the list');},'Take off');});
+  g('acGo').addEventListener('click',function(){
+    var F=g('acF').checked,t=F?[]:all('acT').filter(function(x){return x.checked;}).map(function(x){return x.value;}),
+      r=t.indexOf('reports')<0?[]:all('acR').filter(function(x){return x.checked;}).map(function(x){return x.value;});
+    var b={name:gv('acN').trim(),email:gv('acE').trim().toLowerCase(),logins:accList(gv('acL')).join(','),full_access:F,
+      tabs:t.join(','),reports:r.join(','),all_units:!F&&g('acU').checked,updated_by:(cUser&&cUser.name)||'',updated_at:new Date().toISOString()};
+    if(!b.name)return toast('A name is needed','e');
+    if(!b.email&&!b.logins)return toast('Give the email or the login they sign in with','e');
+    if(b.email&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(b.email))return toast('That email address does not look right','e');
+    if(!F&&!t.length)return toast('Tick at least one tab','e');
+    if(t.indexOf('reports')>=0&&!r.length)return toast('Choose which reports they may open','e');
+    var mine=accList(b.logins).concat(b.email?[b.email.split('@')[0]]:[]);
+    if(mine.some(function(x){return ACC_OWNERS.indexOf(x)>=0;}))return toast('Martin and Tian always have everything and are not on this list','e');
+    var clash=accs.filter(function(x){return x!==a&&((b.email&&String(x.email||'').toLowerCase()===b.email)
+      ||accList(x.logins).some(function(z){return accList(b.logins).indexOf(z)>=0;}));})[0];
+    if(clash)return toast('That email or login already belongs to '+clash.name,'e');
+    var say=F?'full access':accNames(t,ACC_TABS).join(', ')+(r.length?' (reports: '+accNames(r,ACC_REPORTS).join(', ')+')':'')+(b.all_units?', every unit':'');
+    after((isNew?dbPost('user_access',b):dbPatch('user_access','id=eq.'+encodeURIComponent(a.id),b)).then(function(x){
+      if(!x||!x.length)throw new Error('That person is no longer on the list');
+      return logAudit(isNew?'access given':'access changed','user access',b.name,say);}),b.name+' saved');});
+}
+document.addEventListener('click',function(e){
+  if(!e.target.closest)return;
+  if(e.target.closest('#accNew'))return accEdit('');
+  var b=e.target.closest('.accEd');if(b)return accEdit(b.getAttribute('data-id'));
+  b=e.target.closest('.accSet');
+  if(b){var a=null;accs.forEach(function(x){if(String(x.id)===b.getAttribute('data-id'))a=x;});if(!a)return;
+    var s=accSignIn(a);oEndUser(s.reg?s.reg.id:null,{name:a.name,email:a.email});}});
+
+/* ══════════════════════════════════════════════════════════════════════
+   v126 — ONBOARDING, inside Reports
+   A register of new starters and what is still outstanding on each. It
+   records THAT a paper was received, by whom and when. It holds no ID
+   number, bank detail, medical result or scan: the platform's database can
+   be read by anybody technical who has its key, so those stay in HR's own
+   files.
+   ══════════════════════════════════════════════════════════════════════ */
+var onb=[], onbMissing=false, onbAll=false;
+var ONB_ITEMS=[
+  ['Papers',['Signed offer or contract','ID copy received','Proof of address received','Qualifications checked','References checked','Tax and bank forms received']],
+  ['Safety',['Medical fitness certificate received','Company induction done','Mine or site induction done','PPE issued and signed for','Safety file updated']],
+  ['Payroll and access',['Loaded on payroll','Clocking or access card issued','On the Labour Rates list','Platform sign-in, if needed']],
+  ['First weeks',['Introduced to the team and manager','Job description and policies signed','Probation review booked']]];
+function onbItems(r){var v=r.items;if(typeof v==='string'){try{v=JSON.parse(v);}catch(e){v=[];}}return Array.isArray(v)?v:[];}
+function onbStat(r){
+  var L=onbItems(r).filter(function(i){return i.s!=='na';}),d=L.filter(function(i){return i.s==='done';}).length;
+  return {n:L.length,d:d,left:L.filter(function(i){return i.s!=='done';})};}
+function onbLate(r){return r.status==='Open'&&r.start_date&&String(r.start_date).slice(0,10)<td()&&onbStat(r).left.length>0;}
+function loadOnb(){
+  return dbGetAll('onboarding').then(function(r){onb=r||[];onbMissing=false;}).catch(function(e){
+    console.warn('onboarding:',e&&e.message);onb=[];onbMissing=true;});}
+function rOnboard(){
+  if(accStop('onboard'))return;
+  var el=document.getElementById('reportContent');if(!el)return;
+  el.innerHTML='<div class="empty">Loading\u2026</div>';
+  loadOnb().then(function(){
+    el=document.getElementById('reportContent');if(!el||!accReport('onboard'))return;
+    if(onbMissing){el.innerHTML='<div class="card"><div class="empty">Run MM_Platform_v142_access_onboarding.sql in Supabase to switch this on.</div></div>';return;}
+    var O=onb.filter(function(r){return r.status==='Open';}),soon=O.filter(function(r){var s=String(r.start_date||'').slice(0,10);return s>=td()&&dd(s)<=7;}),
+      late=O.filter(onbLate),y=td().slice(0,4),dn=onb.filter(function(r){return r.status==='Complete'&&String(r.completed_at||'').slice(0,4)===y;});
+    var kp=function(c,l,v,s){return '<div class="kpi '+c+'"><div class="kpi-l">'+l+'</div><div class="kpi-v">'+v+'</div><div class="kpi-s">'+s+'</div></div>';};
+    var L=(onbAll?onb.slice():O).sort(function(a,b){return String(b.start_date||'9').localeCompare(String(a.start_date||'9'));});
+    el.innerHTML='<div class="kpis" style="margin-top:14px">'+kp('cb','Being onboarded',O.length,'new starters in progress')+kp('cn','Starting in 7 days',soon.length,'from today')
+      +kp(late.length?'cr':'cg','Started, not finished',late.length,'items still outstanding')+kp('cg','Completed in '+y,dn.length,'fully onboarded')+'</div>'
+     +'<div class="card" id="onbCard"><div class="card-hd"><h3>Onboarding</h3><div class="card-hd-r">'
+     +'<label style="font-size:12px;display:inline-flex;gap:5px;align-items:center;margin-right:8px"><input type="checkbox" id="onbAll"'+(onbAll?' checked':'')+'> Show completed</label>'
+     +(onb.length?'<button class="btn btn-sm" id="onbXl">Excel</button> ':'')+'<button class="btn btn-sm btn-p" id="onbNew">+ New employee</button></div></div>'
+     +(L.length?'<div class="tw"><table><thead><tr><th>Employee</th><th>Position</th><th>Business unit</th><th>Starts</th><th>Progress</th><th>Still outstanding</th><th></th></tr></thead><tbody>'
+      +L.map(function(r){
+        var s=onbStat(r),p=s.n?Math.round(s.d/s.n*100):0;
+        return '<tr><td style="font-weight:600">'+esc(r.emp_name)+(r.manager?'<div style="font-size:11px;font-weight:400;color:var(--muted)">reports to '+esc(r.manager)+'</div>':'')+'</td>'
+         +'<td>'+esc(r.position||'')+'</td><td>'+(r.bu?'<span class="badge b-bu">'+esc(r.bu)+'</span>':'\u2014')+'</td>'
+         +'<td class="mono"'+(onbLate(r)?' style="color:#C0392B;font-weight:700"':'')+'>'+(r.start_date?fd(String(r.start_date).slice(0,10)):'\u2014')+'</td>'
+         +'<td style="min-width:120px"><div style="background:#EDF1F5;border-radius:4px;height:7px"><div style="width:'+p+'%;height:7px;border-radius:4px;background:'+(p===100?'#2F7A4F':'#2E74B5')+'"></div></div>'
+         +'<span style="font-size:11px;color:var(--muted)">'+s.d+' of '+s.n+'</span></td>'
+         +'<td style="font-size:12px;white-space:normal;max-width:300px">'+(r.status==='Withdrawn'?'<span class="badge b-lost">withdrawn</span>':s.left.length?esc(s.left.slice(0,3).map(function(i){return i.t;}).join(', '))
+           +(s.left.length>3?' <span style="color:var(--muted)">and '+(s.left.length-3)+' more</span>':''):'<span class="badge b-done">complete</span>')+'</td>'
+         +'<td><button class="btn btn-sm onbEd" data-id="'+esc(r.id)+'">Open</button></td></tr>';}).join('')+'</tbody></table></div>'
+      :'<div class="empty">'+(onb.length?'Nobody is being onboarded at the moment.':'No new employees yet. Use + New employee to start a checklist.')+'</div>')+'</div>';
+  });
+}
+function onbOpen(id){
+  if(accStop('onboard'))return;
+  var r=null;onb.forEach(function(x){if(String(x.id)===String(id))r=x;});
+  var isNew=!r;r=r||{emp_name:'',position:'',bu:'',manager:'',start_date:'',status:'Open',notes:''};
+  var I=isNew?[]:onbItems(r).map(function(i){return {g:i.g,t:i.t,s:i.s,by:i.by,at:i.at};});
+  if(isNew)ONB_ITEMS.forEach(function(g){g[1].forEach(function(t){I.push({g:g[0],t:t,s:''});});});
+  var g=function(i){return document.getElementById(i);},busy=false;
+  openM('<div class="mtitle">'+(isNew?'New employee':esc(r.emp_name)+' \u2014 onboarding')+'</div>'
+   +'<div class="f2"><div class="mfr"><label>Name and surname</label><input id="obN" value="'+esc(r.emp_name)+'"></div>'
+   +'<div class="mfr"><label>Position</label><input id="obP" value="'+esc(r.position||'')+'"></div></div>'
+   +'<div class="f2"><div class="mfr"><label>Business unit</label><select id="obB"><option value="">\u2014 choose \u2014</option>'+buO(r.bu||'')+'</select></div>'
+   +'<div class="mfr"><label>Start date</label><input type="date" id="obS" value="'+esc(String(r.start_date||'').slice(0,10))+'"></div></div>'
+   +'<div class="mfr"><label>Reports to</label><input id="obM" value="'+esc(r.manager||'')+'"></div>'
+   +'<div style="background:#fffbeb;border-left:3px solid #C8891A;border-radius:0 7px 7px 0;padding:8px 12px;font-size:12px;color:#7a5b1e;margin-bottom:12px">Tick what has been received or done. Do not type ID numbers, bank details or medical information here.</div>'
+   +'<div id="obList"></div>'
+   +'<div style="display:flex;gap:8px;margin:4px 0 12px"><input id="obAdd" placeholder="Add an item for this person" style="flex:1"><button class="btn btn-sm" id="obAddGo">Add</button></div>'
+   +'<div class="mfr"><label>Notes</label><textarea id="obT" rows="2">'+esc(r.notes||'')+'</textarea></div>'
+   +(isNew?'':'<label style="display:flex;gap:7px;align-items:center;font-size:13px"><input type="checkbox" id="obW"'+(r.status==='Withdrawn'?' checked':'')+'> Did not start, or withdrew</label>')
+   +'<div class="mfoot">'+(isNew?'':'<button class="btn btn-del" id="obDel">Delete</button>')+'<button class="btn" id="obNo">Cancel</button><button class="btn btn-p" id="obGo">Save</button></div>',720);
+  var draw=function(){
+    var last=null;
+    g('obList').innerHTML=I.map(function(x,i){
+      var hd=x.g!==last?'<div style="font-size:12px;font-weight:700;margin:10px 0 4px">'+esc(x.g)+'</div>':'';last=x.g;
+      return hd+'<div style="display:flex;align-items:center;gap:9px;padding:5px 0;border-bottom:1px solid #F1F4F8">'
+       +'<label style="flex:1;display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer;'+(x.s==='na'?'color:#A0AEC0;text-decoration:line-through':'')+'"><input type="checkbox" class="obC" data-i="'+i+'"'+(x.s==='done'?' checked':'')+(x.s==='na'?' disabled':'')+'> '+esc(x.t)+'</label>'
+       +(x.s==='done'&&x.by?'<span style="font-size:11px;color:var(--muted)">'+esc(x.by)+' '+fd(String(x.at||'').slice(0,10))+'</span>':'')
+       +'<button class="btn btn-sm obNA" data-i="'+i+'" style="font-size:11px">'+(x.s==='na'?'Needed':'Not needed')+'</button></div>';}).join('');};
+  draw();
+  g('obList').addEventListener('change',function(e){var i=e.target.getAttribute('data-i');if(i===null)return;
+    var x=I[+i];x.s=e.target.checked?'done':'';x.by=e.target.checked?(cUser&&cUser.name)||'':'';x.at=e.target.checked?td():'';draw();});
+  g('obList').addEventListener('click',function(e){if(!e.target.classList.contains('obNA'))return;
+    var x=I[+e.target.getAttribute('data-i')];x.s=x.s==='na'?'':'na';x.by='';x.at='';draw();});
+  g('obAddGo').addEventListener('click',function(){var t=gv('obAdd').trim();if(!t)return;I.push({g:'Added',t:t,s:''});g('obAdd').value='';draw();});
+  g('obNo').addEventListener('click',closeM);
+  if(g('obDel'))g('obDel').addEventListener('click',function(){
+    cfm('Delete '+esc(r.emp_name)+'?','Their onboarding checklist is removed for good. If they did not start, tick that instead and it stays on record.',function(){
+      dbDel('onboarding','id=eq.'+encodeURIComponent(r.id)).then(function(x){if(x&&x.ok===false)throw new Error('The database did not delete it');
+        logAudit('onboarding deleted','onboarding',r.emp_name,'');closeM();rOnboard();toast('Deleted','s');}).catch(function(e){toast(e.message,'e');});});});
+  g('obGo').addEventListener('click',function(){
+    if(busy)return;
+    var b={emp_name:gv('obN').trim(),position:gv('obP').trim(),bu:gv('obB'),manager:gv('obM').trim(),start_date:gv('obS')||null,notes:gv('obT').trim(),
+      items:I,updated_by:(cUser&&cUser.name)||'',updated_at:new Date().toISOString()};
+    if(!b.emp_name)return toast('A name is needed','e');
+    if(!b.start_date)return toast('When do they start?','e');
+    if(/\b\d{13}\b/.test([b.emp_name,b.position,b.manager,b.notes].concat(I.map(function(x){return x.t;})).join(' ').replace(/(\d)[ -](?=\d)/g,'$1')))
+      return toast('That looks like an ID number. Please keep it out of the platform','e');
+    var left=I.filter(function(x){return x.s!=='done'&&x.s!=='na';}).length;
+    b.status=g('obW')&&g('obW').checked?'Withdrawn':left?'Open':'Complete';
+    b.completed_at=b.status==='Complete'?(r.completed_at||b.updated_at):null;
+    if(isNew)b.created_by=b.updated_by;
+    busy=true;
+    (isNew?dbPost('onboarding',b):dbPatch('onboarding','id=eq.'+encodeURIComponent(r.id),b)).then(function(x){
+      if(!x||!x.length)throw new Error('That checklist is no longer there');
+      logAudit(isNew?'onboarding started':b.status==='Complete'&&r.status!=='Complete'?'onboarding completed':'onboarding updated','onboarding',b.emp_name,left+' outstanding');
+      closeM();rOnboard();toast(b.emp_name+(b.status==='Complete'?' is fully onboarded':' saved, '+left+' outstanding'),'s');
+    }).catch(function(e){busy=false;toast(e.message,'e');});});
+}
+document.addEventListener('click',function(e){
+  if(!e.target.closest)return;
+  if(e.target.closest('#onbNew'))return onbOpen('');
+  var b=e.target.closest('.onbEd');if(b)return onbOpen(b.getAttribute('data-id'));
+  if(e.target.closest('#onbXl')&&accReport('onboard'))xlx(onb.map(function(r){var s=onbStat(r);return {a:r.emp_name,b:r.position,c:r.bu,d:r.manager,e:r.start_date?fd(String(r.start_date).slice(0,10)):'',
+    f:s.d+' of '+s.n,g:s.left.map(function(i){return i.t;}).join('; '),h:r.status};}),[{k:'a',l:'Employee',w:26},{k:'b',l:'Position',w:22},{k:'c',l:'Business unit',w:18},{k:'d',l:'Reports to',w:22},
+    {k:'e',l:'Start date',w:12},{k:'f',l:'Progress',w:10},{k:'g',l:'Outstanding',w:60},{k:'h',l:'Status',w:12}],'MMSS_Onboarding.xlsx','Onboarding');});
+document.addEventListener('change',function(e){if(e.target.id==='onbAll'){onbAll=e.target.checked;rOnboard();}});
 
 /* ══════════════════════════════════════════════════════════════════════
    v123 — CASH SLIPS
