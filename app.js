@@ -258,7 +258,7 @@ function loadAll(){
   return Promise.all([dbGetAll('leads'),dbGetAll('orders'),dbGetAll('supplier_pos'),dbGetAll('invoices'),dbGet('labour_rates').catch(function(){return[];}),dbGetAll('work_instructions').catch(function(){return[];}),dbGet('month_settings').catch(function(){return[];}),dbGetAll('planner_items').catch(function(){return[];}),dbGetAll('drawings').catch(function(){return[];}),dbGet('bep_data').catch(function(){return[];}),dbGet('projects').catch(function(){return[];}),dbGet('site_instructions').catch(function(){return[];}),dbGet('progress_claims').catch(function(){return[];})]).then(function(res){
     leads=res[0];orders=res[1];spos=res[2];jcs=[];invs=res[3];lrates=(res[4]||[]).map(lrNow);wis=res[5]||[];msettings=res[6]||[];planr=(res[7]||[]).sort(function(a,b){return (+a.seq||0)-(+b.seq||0);});drws=res[8]||[];bepd=res[9]||[];projects=res[10]||[];sis=res[11]||[];pclaims=res[12]||[];
     return Promise.all([loadProc(),loadFin(),loadEU(),loadHO(),loadFleet(),loadFab(),
-      loadProcess(),loadLday(),loadClose(),loadBudget(),loadLaser(),loadOrdAppr(),loadAccess()]);
+      loadProcess(),loadLday(),loadClose(),loadBudget(),loadLaser(),loadOrdAppr(),loadAccess(),loadPO()]);
   }).then(function(){
     mxClear();
     sync(false,'Live');
@@ -635,7 +635,7 @@ function getJobCostPct(ref,quoteVal){
   var matBudget=ord&&+ord.mat_budget>0?+ord.mat_budget:0;
   var labBudget=ord&&+ord.lab_budget>0?+ord.lab_budget:0;
   // Materials from buyer sheet
-  var matSpent=spos.filter(function(p){return sameRef(p.job_ref,ref);}).reduce(function(s,p){return s+(+p.amount||0);},0);
+  var matSpent=poMat(ref)+spos.filter(function(p){return sameRef(p.job_ref,ref);}).reduce(function(s,p){return s+(+p.amount||0);},0);
   // Labour from WIs
   var jobWIs=wis.filter(function(w){return sameRef(w.job_ref,ref);});
   var labCost=0;
@@ -1852,7 +1852,7 @@ function committedIn(bu,period){
 }
 /* a cash slip on a unit itself: no MM number, and not stock. Corporate is
    left out because its whole cost already sits on one line */
-function isRunning(l){return isCash(l)&&!l.job_ref&&normBU(l.bu)!=='STOCK'&&!isCorp(l.bu);}
+function isRunning(l){return (isCash(l)||!!l.po_id)&&!l.job_ref&&normBU(l.bu)!=='STOCK'&&!isCorp(l.bu);}
 function runningIn(bu,period){committedIndex();return mx().budRun[normBU(bu)+'|'+period]||0;}
 function committedYear(bu,fy){
   var t=0,C=committedIndex(),pre=normBU(bu)+'|'+fy+'-';
@@ -7208,7 +7208,7 @@ function projActualCost(ref){
   var jobs=projOrders(ref);
   var mat=0,lab=0,hrs=0,tons=0;
   jobs.forEach(function(o){
-    mat+=spos.filter(function(p){return sameRef(p.job_ref,o.ref);}).reduce(function(s,p){return s+(+p.amount||0);},0);
+    mat+=poMat(o.ref)+spos.filter(function(p){return sameRef(p.job_ref,o.ref);}).reduce(function(s,p){return s+(+p.amount||0);},0);
     wis.filter(function(w){return sameRef(w.job_ref,o.ref);}).forEach(function(w){
       var ld=jrows(w&&w.labour_data);
       ld.forEach(function(e){
@@ -7337,7 +7337,7 @@ function rProjectDetail(){
 
   // Jobs table
   var jobRows=jobs.map(function(o){
-    var mat=spos.filter(function(x){return sameRef(x.job_ref,o.ref);}).reduce(function(s,x){return s+(+x.amount||0);},0);
+    var mat=poMat(o.ref)+spos.filter(function(x){return sameRef(x.job_ref,o.ref);}).reduce(function(s,x){return s+(+x.amount||0);},0);
     var lab=0,kg=0;
     wis.filter(function(w){return sameRef(w.job_ref,o.ref);}).forEach(function(w){
       var ld=jrows(w&&w.labour_data);
@@ -7668,10 +7668,11 @@ function fOrders(){
 function rBuyer(){
   var tot=spos.reduce(function(s,p){return s+(+p.amount||0);},0);
   var pend=spos.filter(function(p){return !p.received;}).reduce(function(s,p){return s+(+p.amount||0);},0);
-  return '<div class="kpis"><div class="kpi cn"><div class="kpi-l">Supplier POs</div><div class="kpi-v">'+spos.length+'</div></div><div class="kpi cgo"><div class="kpi-l">Total committed</div><div class="kpi-v">'+R(tot)+'</div></div><div class="kpi ca"><div class="kpi-l">Pending delivery</div><div class="kpi-v">'+spos.filter(function(p){return !p.received;}).length+'</div><div class="kpi-s">'+R(pend)+'</div></div><div class="kpi cg"><div class="kpi-l">Received</div><div class="kpi-v">'+spos.filter(function(p){return p.received;}).length+'</div></div></div>'
+  return rPO()
   +rOrdAppr()
   +rSlipReg()
-  +'<div class="card"><div class="card-hd"><h3>Supplier purchase orders</h3><div class="card-hd-r"><button class="btn btn-p btn-sm" id="addSPOBtn">+ Add PO</button><button class="btn btn-e" id="expBuyerBtn">&#8595; Excel</button></div></div>'
+  +'<div class="kpis"><div class="kpi cn"><div class="kpi-l">Supplier POs</div><div class="kpi-v">'+spos.length+'</div></div><div class="kpi cgo"><div class="kpi-l">Total committed</div><div class="kpi-v">'+R(tot)+'</div></div><div class="kpi ca"><div class="kpi-l">Pending delivery</div><div class="kpi-v">'+spos.filter(function(p){return !p.received;}).length+'</div><div class="kpi-s">'+R(pend)+'</div></div><div class="kpi cg"><div class="kpi-l">Received</div><div class="kpi-v">'+spos.filter(function(p){return p.received;}).length+'</div></div></div>'
+  +'<div class="card"><div class="card-hd"><h3>Orders captured by hand</h3><div class="card-hd-r"><button class="btn btn-p btn-sm" id="addSPOBtn">+ Add PO</button><button class="btn btn-e" id="expBuyerBtn">&#8595; Excel</button></div></div>'
   +'<div class="toolbar"><input type="text" id="bs" placeholder="Search SPO, job, supplier..."><select id="bbu"><option value="">All BUs</option>'+BUS.map(function(b){return '<option>'+b+'</option>';}).join('')+'</select><select id="bst"><option value="">All statuses</option><option value="received">Received</option><option value="pending">Pending</option></select></div>'
   +'<div class="tw"><table><thead><tr><th>SPO ref</th><th>Job #</th><th>BU</th><th>Supplier</th><th>Description</th><th>Amount</th><th>Ordered</th><th>Status</th><th>Actions</th></tr></thead><tbody id="btb">'+rSPOrows()+'</tbody></table></div></div>';
 }
@@ -7862,9 +7863,9 @@ function wonToOrder(id){
 function toFinance(id){
   var o=null;for(var i=0;i<orders.length;i++){if(orders[i].id===id){o=orders[i];break;}}
   if(!o)return;
-  // Materials from Buyer Sheet
+  // Materials from Procurement
   var linked=spos.filter(function(p){return sameRef(p.job_ref,o.ref);});
-  var matCost=linked.reduce(function(s,p){return s+(+p.amount||0);},0);
+  var matCost=poMat(o.ref)+linked.reduce(function(s,p){return s+(+p.amount||0);},0);
   // Labour from WI forms — per employee × their individual rate
   var jobWIs=wis.filter(function(w){return sameRef(w.job_ref,o.ref);});
   var empTotals={},labCost=0;
@@ -7901,7 +7902,7 @@ function toFinance(id){
   +'<div class="info-box"><div class="info-box-title">Auto-calculated from job '+o.ref+'</div><div class="info-box-sub">📦 '+linked.length+' supplier PO'+(linked.length!==1?'s':'')+' = '+R(matCost)+' &nbsp;|&nbsp; 🔧 '+wiInfo+(stCost>0?' &nbsp;|&nbsp; ⚠ Standing time = '+R(stCost):'')+'</div></div>'
   +'<div class="f2"><div class="mfr"><label>Invoice ref</label><input id="iRef" value="'+nr+'"></div><div class="mfr"><label>Invoice date</label><input type="date" id="iDate" value="'+td()+'"></div></div>'
   +'<div class="f2"><div class="mfr"><label>Client</label><input id="iCl" value="'+o.client+'" readonly style="background:#f4f6f9"></div><div class="mfr"><label>Invoice value (R)</label><input type="text" inputmode="decimal" id="iVal" value="'+(o.order_val||0)+'"></div></div>'
-  +'<div class="f2"><div class="mfr"><label>Material cost (R) — from Buyer Sheet</label><input type="text" inputmode="decimal" id="iMat" value="'+matCost+'"></div><div class="mfr"><label>Labour cost (R) — from WI forms</label><input type="text" inputmode="decimal" id="iLab" value="'+labCost+'"></div></div>'
+  +'<div class="f2"><div class="mfr"><label>Material cost (R) — from purchase orders</label><input type="text" inputmode="decimal" id="iMat" value="'+matCost+'"></div><div class="mfr"><label>Labour cost (R) — from WI forms</label><input type="text" inputmode="decimal" id="iLab" value="'+labCost+'"></div></div>'
   +'<div class="f2"><div class="mfr"><label>Standing time cost (R)</label><input type="text" inputmode="decimal" id="iST" value="'+stCost+'"></div><div class="mfr"><label>Overheads (R)</label><input type="text" inputmode="decimal" id="iOH" value="'+oh+'"></div></div>'
   +'<div class="mfr"><label>Status</label><select id="iSt"><option>Outstanding</option><option>Paid</option></select></div>'
   +'<div class="mfoot"><button class="btn" id="cancelInv">Cancel</button><button class="btn btn-p" id="confirmInv">Confirm — move to Finance</button></div>');
@@ -8189,7 +8190,7 @@ function expJC(){
   'MM_JobCards.xlsx','Job Cards');
 }
 function calcInvLive(jobRef){
-  var matSpent=spos.filter(function(p){return sameRef(p.job_ref,jobRef);}).reduce(function(s,p){return s+(+p.amount||0);},0);
+  var matSpent=poMat(jobRef)+spos.filter(function(p){return sameRef(p.job_ref,jobRef);}).reduce(function(s,p){return s+(+p.amount||0);},0);
   var jobWIs=wis.filter(function(w){return sameRef(w.job_ref,jobRef);});
   var empTotals={},stTotals={},labCost=0,stCost=0;
   jobWIs.forEach(function(w){
@@ -8211,7 +8212,7 @@ function calcInvLive(jobRef){
   var labHrs=0,stHrs=0;
   Object.keys(empTotals).forEach(function(n){labHrs+=empTotals[n];});
   Object.keys(stTotals).forEach(function(n){stHrs+=stTotals[n];});
-  return {matSpent:Math.round(matSpent),labHrs:labHrs,labCost:Math.round(labCost),stHrs:stHrs,stCost:Math.round(stCost),poCount:spos.filter(function(p){return sameRef(p.job_ref,jobRef);}).length,wiCount:jobWIs.length};
+  return {matSpent:Math.round(matSpent),labHrs:labHrs,labCost:Math.round(labCost),stHrs:stHrs,stCost:Math.round(stCost),poCount:poCount(jobRef)+spos.filter(function(p){return sameRef(p.job_ref,jobRef);}).length,wiCount:jobWIs.length};
 }
 
 function oInv(id){
@@ -8221,7 +8222,7 @@ function oInv(id){
   openM('<div class="mtitle">Edit invoice — '+(i.job_ref||'')+'</div>'
   +'<div style="background:#f4f6f9;border-radius:8px;padding:11px 13px;margin-bottom:13px;font-size:11px">'
   +'<div style="font-weight:700;color:var(--navy);margin-bottom:5px">Live platform data for '+(i.job_ref||'')+'</div>'
-  +'<div style="color:#718096;line-height:1.7">Buyer Sheet: '+live.poCount+' PO'+(live.poCount!==1?'s':'')+' = <strong style="color:var(--navy)">'+R(live.matSpent)+'</strong><br>'
+  +'<div style="color:#718096;line-height:1.7">Purchase orders: '+live.poCount+' PO'+(live.poCount!==1?'s':'')+' = <strong style="color:var(--navy)">'+R(live.matSpent)+'</strong><br>'
   +'Work Instructions: '+live.wiCount+' WI'+(live.wiCount!==1?'s':'')+' | '+live.labHrs+' hrs = <strong style="color:var(--navy)">'+R(live.labCost)+'</strong>'
   +(live.stHrs>0?'<br>Standing time: '+live.stHrs+' hrs = <strong style="color:#c53030">'+R(live.stCost)+'</strong>':'')+'</div>'
   +'<button class="btn btn-sm" id="pullLiveBtn" style="margin-top:8px;background:var(--navy);color:#fff;border-color:var(--navy)">&#8635; Pull live figures into form</button>'
@@ -8229,8 +8230,8 @@ function oInv(id){
   +'<div class="f2"><div class="mfr"><label>Invoice ref</label><input id="eIr" value="'+(i.inv_ref||'')+'"></div><div class="mfr"><label>Invoice date</label><input type="date" id="eId" value="'+(i.invoiced_date||'')+'"></div></div>'
   +'<div class="f2"><div class="mfr"><label>Client</label><input id="eIc" value="'+(i.client||'')+'" readonly style="background:#f4f6f9"></div><div class="mfr"><label>Invoice value (R)</label><input type="text" inputmode="decimal" id="eIv" value="'+(i.order_val||0)+'" oninput="calcInvProfit()"></div></div>'
   +'<div style="margin:13px 0 6px;font-size:10px;font-weight:700;color:var(--navy);text-transform:uppercase;letter-spacing:.07em;border-bottom:2px solid var(--navy);padding-bottom:4px">Cost Capture — Backlog Entry</div>'
-  +(i.cost_locked?'<div style="background:#f7fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 11px;font-size:11px;color:#4a5568;margin-bottom:11px">&#128274; Costs are <strong>locked</strong> on this invoice. Live changes on the Buyer Sheet and WIs are ignored. Unlock from the register to follow live costs again.</div>'
-      :'<div style="background:#ebf4ff;border:1px solid #bee3f8;border-radius:6px;padding:8px 11px;font-size:11px;color:#1e3a5f;margin-bottom:11px">This invoice follows live costs from the Buyer Sheet and WIs. Saving a different figure below will <strong>lock</strong> it at what you enter.</div>')
+  +(i.cost_locked?'<div style="background:#f7fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 11px;font-size:11px;color:#4a5568;margin-bottom:11px">&#128274; Costs are <strong>locked</strong> on this invoice. Live changes on the Procurement and WIs are ignored. Unlock from the register to follow live costs again.</div>'
+      :'<div style="background:#ebf4ff;border:1px solid #bee3f8;border-radius:6px;padding:8px 11px;font-size:11px;color:#1e3a5f;margin-bottom:11px">This invoice follows live costs from the purchase orders and WIs. Saving a different figure below will <strong>lock</strong> it at what you enter.</div>')
   +'<div class="f2"><div class="mfr"><label>Material cost (R)</label><input type="text" inputmode="decimal" id="eIm" value="'+(i.cost_locked?(i.mat_cost||0):live.matSpent)+'" oninput="calcInvProfit()"></div><div class="mfr"><label>Labour cost (R)</label><input type="text" inputmode="decimal" id="eIl" value="'+(i.cost_locked?(i.labour_cost||0):live.labCost)+'" oninput="calcInvProfit()"></div></div>'
   +'<div class="f2"><div class="mfr"><label>Labour hours (record only)</label><input type="text" inputmode="decimal" id="eIlh" value="'+(i.labour_hrs||0)+'"></div><div class="mfr"><label>Standing hours (record only)</label><input type="text" inputmode="decimal" id="eIsh" value="'+(i.standing_hrs||0)+'"></div></div>'
   +'<div class="f2"><div class="mfr"><label>Overheads (R)</label><input type="text" inputmode="decimal" id="eIo" value="'+(i.overheads||0)+'" oninput="calcInvProfit()"></div><div class="mfr"><label>Status</label><select id="eIs"><option'+(i.status==='Outstanding'?' selected':'')+'>Outstanding</option><option'+(i.status==='Paid'?' selected':'')+'>Paid</option></select></div></div>'
@@ -9083,7 +9084,7 @@ function showJobCost(id){
   if(!o)return;
 
   // Calculate actuals
-  var matSpent=spos.filter(function(p){return sameRef(p.job_ref,o.ref);}).reduce(function(s,p){return s+(+p.amount||0);},0);
+  var matSpent=poMat(o.ref)+spos.filter(function(p){return sameRef(p.job_ref,o.ref);}).reduce(function(s,p){return s+(+p.amount||0);},0);
   var linkedJCs=jcs.filter(function(j){return sameRef(j.job_ref,o.ref);});
   var totalHrs=linkedJCs.reduce(function(s,j){return s+(+j.actual_hrs||0);},0);
   var buRate=BU_RATES[o.bu]||0;
@@ -9151,7 +9152,7 @@ function showJobCost(id){
   +'<div><div style="color:#718096;font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:2px">Margin</div><div class="mono" style="font-size:15px;font-weight:700;color:'+(marginPct>=15?'#276749':marginPct>=0?'#d97706':'#c53030')+'">'+marginPct+'%</div></div>'
   +'</div></div>'
 
-  +'<div style="font-size:11px;color:#718096;margin-bottom:10px">📦 '+spos.filter(function(p){return sameRef(p.job_ref,o.ref);}).length+' supplier POs on Buyer Sheet &nbsp;|&nbsp; 🔧 '+linkedJCs.length+' job card'+(linkedJCs.length!==1?'s':'')+' linked</div>'
+  +'<div style="font-size:11px;color:#718096;margin-bottom:10px">📦 '+(poCount(o.ref)+spos.filter(function(p){return sameRef(p.job_ref,o.ref);}).length)+' supplier POs &nbsp;|&nbsp; 🔧 '+linkedJCs.length+' job card'+(linkedJCs.length!==1?'s':'')+' linked</div>'
   +'<div class="mfoot"><button class="btn" id="closeJobCost">Close</button>'+(o.status==='Completed'&&!o.invoiced?'<button class="btn btn-p" data-id="'+o.id+'" data-action="toFinance">&rarr; Move to Finance</button>':'')+'</div>');
 
   document.getElementById('closeJobCost').addEventListener('click',closeM);
@@ -9736,7 +9737,7 @@ function oSubJob(masterId){
   var masterOpts=masterOrds.map(function(o){return '<option value="'+o.ref+'"'+(master&&master.ref===o.ref?' selected':'')+'>'+o.ref+' — '+o.client+'</option>';}).join('');
 
   openM('<div class="mtitle">Add Sub-job</div>'
-  +'<div style="background:#f0fff4;border:1px solid #c6f6d5;border-radius:6px;padding:9px 12px;font-size:11px;color:#276749;margin-bottom:14px">A sub-job splits a master MM Number across multiple BUs. Each sub-job gets its own budget, WIs and Buyer Sheet entries.</div>'
+  +'<div style="background:#f0fff4;border:1px solid #c6f6d5;border-radius:6px;padding:9px 12px;font-size:11px;color:#276749;margin-bottom:14px">A sub-job splits a master MM Number across multiple BUs. Each sub-job gets its own budget, WIs and Procurement entries.</div>'
   +'<div class="mfr"><label>Master MM Number</label><select id="sjMaster" onchange="onSubJobMasterChange()"><option value="">Select master order...</option>'+masterOpts+'</select></div>'
   +'<div class="f2"><div class="mfr"><label>Sub-job ref (auto)</label><input id="sjRef" value="" readonly style="background:#f4f6f9;font-weight:600;color:#276749"></div><div class="mfr"><label>Business unit</label>'+buS('sjBU','')+'</div></div>'
   +'<div class="mfr"><label>Scope description</label><input id="sjDesc" placeholder="e.g. Fabrication scope — skid base"></div>'
@@ -15953,8 +15954,8 @@ function wipJobFileStrip(o){
 function wipLinePanel(o){
   var L=jobLines(o.ref);
   if(!L.length)return '<div style="padding:12px 16px 14px 34px;border-left:3px solid var(--navy)">'
-    +'<div style="font-size:11px;color:var(--muted)"><b style="color:var(--text)">No order lines captured for '+(o.ref||'')+' yet.</b><br>'
-    +'Capture them on the Order Book, or bring them in with <b>Import Sage POs</b>.</div>'
+    +poJobBlock(o.ref,true)+'<div style="font-size:11px;color:var(--muted)"><b style="color:var(--text)">No order lines captured for '+(o.ref||'')+' yet.</b><br>'
+    +'Place an order under Procurement, capture them on the Order Book, or bring them in with <b>Import Sage POs</b>.</div>'
     +wipJobFileStrip(o)+wipLabourBlock(o)+wipFinanceBlock(o)+'</div>';
   var tot=L.reduce(function(s,l){return s+lineTotal(l);},0);
   var del=L.filter(function(l){return l.actual_delivery;}).length;
@@ -15982,6 +15983,7 @@ function wipLinePanel(o){
        +'</div>'
       :'')
    +handoverTrail(o.ref)
+   +poJobBlock(o.ref,true)
    +'<div class="tw" style="max-height:none"><table style="min-width:1860px;background:#fff;border:1px solid var(--border);border-radius:6px">'
    +'<thead><tr><th>#</th><th>Code</th><th>Description</th><th class="num">Qty</th><th>Supplier</th>'
    +'<th class="num">Value</th><th>PO No</th><th>PO Date</th><th>ETA</th><th>Delivered</th>'
@@ -20316,9 +20318,10 @@ function rSuppliers(){
    +'<div class="kpi ca"><div class="kpi-l">High risk</div><div class="kpi-v">'+hi+'</div></div>'
    +'</div>'
    +'<div class="card"><div class="card-hd"><h3>Supplier database</h3>'
-   +'<div class="card-hd-r"><button class="btn btn-sm" id="supImp">Import Excel</button>'
+   +'<div class="card-hd-r"><button class="btn btn-p btn-sm" id="supSage">Import from Sage</button>'
+   +'<button class="btn btn-sm" id="supImp">Import tracker</button>'
    +'<button class="btn btn-sm" id="supXl">Export</button>'
-   +'<button class="btn btn-p btn-sm" id="supNew">+ New supplier</button></div></div>'
+   +'<button class="btn btn-sm" id="supNew">+ New supplier</button></div></div>'
    +'<div id="supImpPane" style="display:none"><div style="border:2px dashed var(--border);border-radius:10px;padding:16px;text-align:center;margin:12px 16px;background:#fcfcfd">'
    +'<div style="font-size:13px;color:var(--navy);font-weight:600;margin-bottom:4px">Import from the Procurement Tracker</div>'
    +'<input type="file" id="supFile" accept=".xlsx,.xls,.csv" style="margin-top:7px">'
@@ -20402,6 +20405,8 @@ function oSupplier(id){
    +'<div class="f2"><div class="mfr"><label>City / town</label><input id="sCity" value="'+esc(s.city)+'"></div>'
    +'<div class="mfr"><label>Province</label><input id="sProv" value="'+esc(s.province)+'"></div></div>'
    +'<div class="mfr"><label>Street address</label><input id="sStr" value="'+esc(s.street)+'"></div>'
+   +'<div class="f2"><div class="mfr"><label>Postal address, printed on orders</label><textarea id="sPo" rows="4" placeholder="One line each, postal code last">'+esc(s.postal_addr)+'</textarea></div>'
+   +'<div class="mfr"><label>Physical address, printed on orders</label><textarea id="sPa" rows="4" placeholder="Leave blank to use the street and city above">'+esc(s.physical_addr)+'</textarea></div></div>'
    +'<div class="f2"><div class="mfr"><label>Contact person</label><input id="sCp" value="'+esc(s.contact_person)+'"></div>'
    +'<div class="mfr"><label>Contact number</label><input id="sPh" value="'+esc(s.phone)+'"></div></div>'
    +'<div class="f2"><div class="mfr"><label>Email</label><input id="sEm" value="'+esc(s.email)+'"></div>'
@@ -20442,10 +20447,12 @@ function oSupplier(id){
       vat_reg:gv('sVr'),vat_no:gv('sVn'),cipc_reg:gv('sCr'),bee_level:gv('sBee'),
       bank:gv('sBank'),branch_code:gv('sBr'),material_category:gv('sMc'),core_commodities:gv('sCc'),
       risk_level:gv('sRl'),verification_status:gv('sVs'),reliability:gvn('sRel')};
+    if(gv('sPo').trim()||s.postal_addr)b.postal_addr=gv('sPo').trim();
+    if(gv('sPa').trim()||s.physical_addr)b.physical_addr=gv('sPa').trim();
     (id?dbPatch('suppliers','id=eq.'+id,b):dbPost('suppliers',b))
       .then(function(){closeM();return loadProc();})
       .then(function(){go('suppliers');toast('Supplier saved','s');})
-      .catch(function(e){toast(e.message,'e');});
+      .catch(function(e){toast(/_addr/.test(e.message||'')?'Run '+PO_SQL+' in Supabase first':e.message,'e');});
   });
 }
 function importSuppliers(ev){
@@ -21049,6 +21056,7 @@ function rJobFilePane(){
   }
   h+='</div></div>';
 
+  h+=poJobBlock(ref);
   h+=rSlipJob(ref);
 
   /* ── estimate vs actual ── */
@@ -22799,7 +22807,7 @@ function rJobCostPane(){
 
   h+=blk('Total job cost','',f.totBud,f.tot,f.totPct,'');
   h+='<div class="card"><div class="hint" style="font-size:11px;color:var(--muted);padding:11px 16px;line-height:1.6">'
-   +'Materials come from captured <b>procurement lines</b> plus any legacy Buyer Sheet POs. Labour comes from <b>work instructions</b> priced at each employee&rsquo;s own rate. '
+   +'Materials come from captured <b>procurement lines</b> plus any purchase orders captured by hand. Labour comes from <b>work instructions</b> priced at each employee&rsquo;s own rate. '
    +'Budgets come from the quote split on the order. Nothing here is typed &mdash; it recalculates every time the page loads.</div></div>';
   return h;
 }
@@ -23175,7 +23183,8 @@ function sagePreview(){
   if(!el)return;
   var have={};
   plines.forEach(function(l){have[normRef(l.job_ref)+'|'+String(l.po_no||'').trim()+'|'+String(l.descr||'').trim()]=1;});
-  var fresh=p.rows.filter(function(r){return !have[normRef(r.job_ref)+'|'+r.po_no+'|'+r.descr];});
+  var ours={};porders.forEach(function(x){if(x.po_no)ours[poDigits(x.po_no)]=1;});
+  var fresh=p.rows.filter(function(r){return !(poDigits(r.po_no)&&ours[poDigits(r.po_no)])&&!have[normRef(r.job_ref)+'|'+r.po_no+'|'+r.descr];});
   var dup=p.rows.length-fresh.length;
   var val=fresh.reduce(function(s,r){return s+r.unit_price*r.qty;},0);
   window._sageFresh=fresh;
@@ -23855,7 +23864,7 @@ function sageCommit(){
    ══════════════════════════════════════════════════════════════════════ */
 var accs=[], accMissing=false, accReady=false;
 var ACC_OWNERS=['martin','tian'];
-var ACC_TABS=[['dash','Dashboard'],['leads','New Business'],['est','Estimator'],['orders','Order Book'],['buyer','Buyer Sheet'],
+var ACC_TABS=[['dash','Dashboard'],['leads','New Business'],['est','Estimator'],['orders','Order Book'],['buyer','Procurement'],
   ['fin','Finance'],['budget','Budget'],['projects','Projects'],['planner','Planner'],['wip','WIP'],['lrates','Labour Rates'],
   ['drawings','Drawings'],['laser','Laser Optimizer'],['reports','Reports'],['wi','Work Instructions'],['fleet','Fleet'],
   ['catalogue','Catalogue'],['suppliers','Suppliers'],['endusers','End Users'],['usage','Usage']];
@@ -24155,6 +24164,673 @@ document.addEventListener('click',function(e){
 document.addEventListener('change',function(e){if(e.target.id==='onbAll'){onbAll=e.target.checked;rOnboard();}});
 
 /* ══════════════════════════════════════════════════════════════════════
+   v127 — PURCHASE ORDERS, placed from the platform
+   Draft, approval (v121: up to the limit Tian or Lize, above it Martin
+   releases), then it gets its number and is written into the job ledger.
+   From there everything that already reads the ledger sees it: the WIP, the
+   job file, job cost, the budget and Import Sage INV.
+
+   The number is given at the release and never before, so a declined order
+   leaves no hole in the run. Placing is done in steps that can be repeated:
+   if the connection drops half way, Finish placing carries on where it
+   stopped and nothing is written twice.
+   ══════════════════════════════════════════════════════════════════════ */
+var porders=[], poMissing=false, poShow='', poQ='';
+var PO_SQL='MM_Platform_v143_procurement.sql';
+var PO_FROM={name:'MINE MINERALS SUPPLIES AND SERVICES',vat:'4310283371',
+  postal:'PostNet Suite 295\nPrivate Bag X82245\nRustenburg\n0300',physical:'14 Vanadium Street\nZinniaville\nRustenburg\n2999'};
+var PO_NOTE='Kindly forward all invoices to info@mineminerals.co.za AND accounts@mineminerals.co.za';
+
+function loadPO(){
+  return dbGetAll('purchase_orders').then(function(r){porders=r||[];poMissing=false;})
+    .catch(function(e){console.warn('purchase_orders:',e&&e.message);porders=[];poMissing=true;});}
+function poGet(id){var h=null;porders.forEach(function(p){if(String(p.id)===String(id))h=p;});return h;}
+function poLines(p){var v=p&&p.lines;if(typeof v==='string'){try{v=JSON.parse(v);}catch(e){v=[];}}return Array.isArray(v)?v:[];}
+function poMay(){return slipMay()&&accMay('buyer');}
+function po2(v){return Math.round((num(v)+Number.EPSILON)*100)/100;}
+/* a shared login signs with the name of the person who holds it */
+function poMe(){var a=accRow();return (a&&a.name)||(cUser&&cUser.name)||'';}
+function poWhere(p){return p.job_ref?normRef(p.job_ref):normBU(p.bu)==='STOCK'?'Stock':(p.bu||'');}
+/* one line: what it comes to before and after its own discount, and its VAT */
+function poLine(l){
+  var g=po2(num(l.q)*num(l.p)),d=po2(g*num(l.d)/100),x=po2(g-d),v=po2(x*num(l.v)/100);
+  return {gross:g,disc:d,excl:x,vat:v,incl:po2(x+v)};}
+function poTotals(p){
+  var k=1-num(p.disc_pct)/100,g=0,x=0,v=0;
+  poLines(p).forEach(function(l){var c=poLine(l),n=c.excl*k;g+=c.gross;x+=n;v+=n*num(l.v)/100;});
+  x=po2(x);v=po2(v);return {disc:po2(g-x),excl:x,vat:v,incl:po2(x+v)};}
+function poReq(p){var h=null;if(p.req_no)oappr.forEach(function(a){if(a.req_no===p.req_no)h=a;});return h;}
+function poState(p){
+  if(p.status!=='Approval')return p.status;
+  var a=poReq(p);if(!a)return 'Pending';
+  return a.status;                       /* Pending, Final, Released, Declined */
+}
+function poBadge(p){
+  var m={Draft:['b-open','draft'],Pending:['b-open','waiting on Tian'],Final:['b-prog','waiting on Martin'],Released:['b-prog','approved, not numbered yet'],
+    Declined:['b-lost','declined'],Placed:['b-done','placed'],Cancelled:['b-lost','cancelled']}[poState(p)]||['b-open',p.status];
+  return '<span class="badge '+m[0]+'">'+m[1]+'</span>';}
+function poLedger(p){return plines.filter(function(l){return l.po_id&&String(l.po_id)===String(p.id);});}
+function poGot(p){var L=poLedger(p);return L.length>0&&L.every(function(l){return !!l.actual_delivery;});}
+/* what platform orders add to the older cost figures, which only read the
+   hand-captured list */
+function poMat(ref){return jobLines(ref).reduce(function(a,l){return a+(l.po_id?lineTotal(l):0);},0);}
+function poCount(ref){return porders.filter(function(p){return p.status==='Placed'&&sameRef(p.job_ref,ref);}).length;}
+
+/* ── the number ──────────────────────────────────────────────────────── */
+function poDigits(v){var m=normRef(v).match(/^PO0*(\d{4,9})$/)||normRef(v).match(/^(\d{7})$/);return m?+m[1]:0;}
+function poStart(){var r=0;psettings.forEach(function(x){if(x.k==='po_next')r=+x.v||0;});return r;}
+function poHigh(){
+  var h=0;plines.concat(spos.map(function(s){return {po_no:s.spref};})).forEach(function(l){h=Math.max(h,poDigits(l.po_no));});return h;}
+function poNext(P,L){
+  var n=poStart(),used={};if(!n)return 0;
+  P.forEach(function(p){var d=poDigits(p.po_no);if(d){n=Math.max(n,d+1);}});
+  P.concat(L,spos.map(function(s){return {po_no:s.spref};})).forEach(function(x){used[poDigits(x.po_no)]=1;});
+  while(used[n])n++;
+  return n;}
+function poNumOpen(){
+  if(!accOwner())return toast('Only Martin or Tian sets the order number','e');
+  var hi=poHigh(),cur=poStart()?poNext(porders,plines):0;
+  openM('<div class="mtitle">Next purchase order number</div>'
+   +'<div style="font-size:13px;line-height:1.7;color:#4a5568;margin-bottom:12px">Give the number after the last one used in Sage. '
+   +(hi?'The highest one the platform has on file is <b>PO'+hi+'</b>, but Sage may be further.':'The platform has none on file.')
+   +'<br>From then on, number orders in one place only. If Sage keeps giving numbers too, two suppliers could hold the same one.</div>'
+   +'<div class="mfr"><label>Next number</label><input id="ponN" value="PO'+(cur||(hi?hi+1:''))+'"></div>'
+   +'<div class="mfoot"><button class="btn" id="ponX">Cancel</button><button class="btn btn-p" id="ponGo">Save</button></div>',480);
+  document.getElementById('ponX').addEventListener('click',closeM);
+  document.getElementById('ponGo').addEventListener('click',function(){
+    var v=poDigits(gv('ponN'));if(!v)return toast('Type it as PO followed by the number','e');
+    var top=porders.reduce(function(a,p){return Math.max(a,poDigits(p.po_no));},0);
+    if(v<=top)return toast('PO'+top+' has already been placed here','e');
+    var has=psettings.some(function(x){return x.k==='po_next';});
+    (has?dbPatch('platform_settings','k=eq.po_next',{v:String(v)}):dbPost('platform_settings',{k:'po_next',v:String(v)}))
+      .then(function(){logAudit('next PO number set','purchase order','PO'+v,'');return loadEU();})
+      .then(function(){closeM();go('buyer');toast('The next order will be PO'+v,'s');}).catch(function(e){toast(e.message,'e');});});
+}
+
+/* ── the page ────────────────────────────────────────────────────────── */
+function rPO(){
+  if(poMissing)return '<div class="card" id="poCard" style="margin-bottom:13px"><div class="card-hd"><h3>Purchase orders</h3></div>'
+    +'<div class="empty">Run '+PO_SQL+' in Supabase to switch this on.</div></div>';
+  var wait=porders.filter(function(p){var s=poState(p);return s==='Pending'||s==='Final'||s==='Released';}),mon=td().slice(0,7),
+    pl=porders.filter(function(p){return p.status==='Placed';}),m=pl.filter(function(p){return String(p.order_date||'').slice(0,7)===mon;}),
+    out=pl.filter(function(p){return !poGot(p);}),late=out.filter(function(p){return p.due_date&&dd(String(p.due_date).slice(0,10))<0;}),
+    sum=function(L){return L.reduce(function(a,p){return a+num(p.total_excl);},0);};
+  var kp=function(c,l,v,s){return '<div class="kpi '+c+'"><div class="kpi-l">'+l+'</div><div class="kpi-v">'+v+'</div><div class="kpi-s">'+s+'</div></div>';};
+  return '<div class="kpis">'+kp('ca','Waiting for approval',wait.length,R(sum(wait))+' excl VAT')+kp('cn','Placed this month',m.length,R(sum(m))+' excl VAT')
+    +kp('cb','Not delivered yet',out.length,R(sum(out))+' excl VAT')+kp(late.length?'cr':'cg','Past the due date',late.length,late.length?R(sum(late))+' excl VAT':'none')+'</div>'
+   +'<div class="card" id="poCard" style="margin-bottom:13px"><div class="card-hd"><h3>Purchase orders</h3><div class="card-hd-r">'
+   +(poStart()&&accOwner()?'<button class="btn btn-sm" id="poNum">Next: PO'+poNext(porders,plines)+'</button> ':'')
+   +(poMay()?'<button class="btn btn-sm btn-p" id="poNew">+ New purchase order</button>':'')+'</div></div>'
+   +(poStart()?'':'<div style="background:#fffbeb;border-left:3px solid #C8891A;padding:10px 15px;font-size:12px;color:#7a5b1e">Before the first order can be placed, the next PO number must be set. '
+     +(accOwner()?'<button class="btn btn-sm" id="poNum">Set it now</button>':'Ask Tian or Martin.')+'</div>')
+   +'<div class="toolbar"><input id="poQ" placeholder="Search PO, MM number, supplier or item..." value="'+esc(poQ)+'"><select id="poF">'
+   +[['','All orders'],['wait','Waiting for approval'],['draft','Drafts and declined'],['out','Not delivered'],['got','Delivered'],['Cancelled','Cancelled']].map(function(x){return '<option value="'+x[0]+'"'+(poShow===x[0]?' selected':'')+'>'+x[1]+'</option>';}).join('')
+   +'</select></div><div class="tw" style="max-height:460px"><table><thead><tr><th>PO number</th><th>MM / for</th><th>Supplier</th><th>Items</th><th class="num">Excl VAT</th><th class="num">Incl VAT</th>'
+   +'<th>Ordered</th><th>Due</th><th>State</th><th></th></tr></thead><tbody id="poTb">'+poRows()+'</tbody></table></div></div>';
+}
+function poRows(){
+  var q=poQ.toLowerCase(),L=porders.filter(function(p){
+    var s=poState(p);
+    if(poShow==='wait'&&['Pending','Final','Released'].indexOf(s)<0)return false;
+    if(poShow==='draft'&&s!=='Draft'&&s!=='Declined')return false;
+    if(poShow==='out'&&(s!=='Placed'||poGot(p)))return false;
+    if(poShow==='got'&&(s!=='Placed'||!poGot(p)))return false;
+    if(poShow==='Cancelled'&&s!=='Cancelled')return false;
+    return !q||[p.po_no,p.req_no,p.job_ref,p.bu,p.supplier].concat(poLines(p).map(function(l){return l.c+' '+l.t;})).join(' ').toLowerCase().indexOf(q)>=0;
+  }).sort(function(a,b){return String(b.created_at||'').localeCompare(String(a.created_at||''));});
+  return L.slice(0,200).map(function(p){
+    var it=poLines(p),got=p.status==='Placed'&&poGot(p),late=p.status==='Placed'&&!got&&p.due_date&&dd(String(p.due_date).slice(0,10))<0;
+    return '<tr><td class="mono" style="font-weight:600">'+esc(p.po_no||'\u2014')+(p.po_no?'':'<div style="font-size:10px;color:var(--muted)">'+esc(p.req_no||'')+'</div>')+'</td>'
+     +'<td>'+(p.job_ref?'<button class="btn-g poJob" data-ref="'+esc(normRef(p.job_ref))+'" style="font-family:monospace;font-weight:600;color:var(--navy);padding:0">'+esc(normRef(p.job_ref))+'</button>':'<span class="badge b-bu">'+esc(poWhere(p))+'</span>')+'</td>'
+     +'<td>'+esc(p.supplier)+'</td><td style="font-size:12px;white-space:normal;max-width:250px">'+esc(it.length?it[0].t:'')+(it.length>1?' <span style="color:var(--muted)">and '+(it.length-1)+' more</span>':'')+'</td>'
+     +'<td class="num" style="font-weight:600">'+R2(p.total_excl)+'</td><td class="num">'+R2(p.total_incl)+'</td>'
+     +'<td class="mono">'+fd(String(p.order_date||'').slice(0,10))+'</td><td class="mono"'+(late?' style="color:#C0392B;font-weight:700"':'')+'>'+fd(String(p.due_date||'').slice(0,10))+'</td>'
+     +'<td>'+poBadge(p)+(got?' <span class="badge b-done">delivered</span>':'')+(p.status==='Placed'&&!p.emailed_at?'<div style="font-size:10px;color:#B45309">not emailed yet</div>':'')+'</td>'
+     +'<td><button class="btn btn-sm poOpen" data-id="'+esc(p.id)+'">Open</button></td></tr>';}).join('')
+   ||'<tr><td colspan="10" class="empty">'+(porders.length?'No orders match':'No purchase orders yet. Use + New purchase order.')+'</td></tr>';
+}
+/* the orders on one MM number, for the WIP and the job file */
+function poJobBlock(ref,bare){
+  var L=porders.filter(function(p){return sameRef(p.job_ref,ref)&&p.status!=='Cancelled'&&poState(p)!=='Draft';})
+    .sort(function(a,b){return String(a.created_at||'').localeCompare(String(b.created_at||''));});
+  if(!L.length&&bare)return '';
+  var P=L.filter(function(p){return p.status==='Placed';}),t=P.reduce(function(a,p){return a+num(p.total_excl);},0);
+  var h=(bare?'<div class="poBlock" style="background:#fff;border:1px solid var(--border);border-radius:8px;margin-bottom:11px;overflow:hidden;max-width:min(980px,calc(100vw - 330px));position:sticky;left:12px">':'<div class="card poBlock" style="margin-bottom:12px">')
+   +'<div class="card-hd"><h3>Purchase orders</h3><div class="card-hd-r"><span style="font-size:12px;color:var(--muted)">'+P.length+' placed \u00b7 '+R2(t)+' excl VAT</span>'
+   +(poMay()&&!poMissing?' <button class="btn btn-sm btn-p poNewFor" data-ref="'+esc(normRef(ref))+'">+ New order</button>':'')+'</div></div>';
+  if(!L.length)return h+'<div style="padding:14px 16px;font-size:12px;color:var(--muted)">No orders placed from the platform for this number yet.</div></div>';
+  h+='<div class="tw"><table style="min-width:0;width:100%"><thead><tr><th>PO number</th><th>Item</th><th class="num">Qty</th><th class="num">Price excl</th><th class="num">Disc %</th><th class="num">Excl VAT</th><th class="num">Incl VAT</th><th>Due</th><th></th></tr></thead><tbody>';
+  L.forEach(function(p){
+    h+='<tr style="background:#F4F8FC"><td class="mono" style="font-weight:700">'+esc(p.po_no||'\u2014')+'</td><td colspan="4" style="font-weight:600">'+esc(p.supplier)+' '+poBadge(p)+'</td>'
+     +'<td class="num" style="font-weight:700">'+R2(p.total_excl)+'</td><td class="num" style="font-weight:700">'+R2(p.total_incl)+'</td><td class="mono">'+fd(String(p.due_date||'').slice(0,10))+'</td>'
+     +'<td><button class="btn btn-sm poOpen" data-id="'+esc(p.id)+'">Open</button></td></tr>'
+     +poLines(p).map(function(l){var c=poLine(l);
+       return '<tr><td></td><td style="font-size:12px;white-space:normal">'+(l.c?'<span class="mono">'+esc(l.c)+'</span> ':'')+esc(l.t)+(l.n?'<div style="font-size:11px;color:var(--muted)">'+esc(l.n)+'</div>':'')+'</td>'
+        +'<td class="num">'+num(l.q)+(l.u?' '+esc(l.u):'')+'</td><td class="num">'+R2(l.p)+'</td><td class="num">'+(num(l.d)?num(l.d)+'%':'\u2014')+'</td><td class="num">'+R2(c.excl)+'</td><td class="num">'+R2(c.incl)+'</td><td></td><td></td></tr>';}).join('');});
+  return h+'</tbody></table></div></div>';
+}
+
+/* ── writing one ─────────────────────────────────────────────────────── */
+function poFindSup(n){var k=supNorm(n),h=null;if(k)sups.forEach(function(s){if(!h&&supNorm(s.name)===k)h=s;});return h;}
+function poSupInfo(s){
+  s=s||{};
+  return {vat:s.vat_no||'',postal:s.postal_addr||'',physical:s.physical_addr||[s.street,s.city,s.postal].filter(Boolean).join('\n'),email:s.email||'',terms:s.terms||''};}
+/* the job's own lines that have been priced but never ordered */
+function poWaiting(ref,mine){
+  var taken={};porders.forEach(function(p){if(p.status!=='Cancelled'&&String(p.id)!==String(mine||''))poLines(p).forEach(function(l){if(l.pl)taken[l.pl]=1;});});
+  return jobLines(ref).filter(function(l){return !l.po_no&&!isCash(l)&&!l.inv_no&&!taken[l.id]&&String(l.supplier||'').toLowerCase().indexOf('internal')<0;});}
+function poEdit(id,pre){
+  if(!poMay())return toast('You do not have rights to place orders','e');
+  if(poMissing)return toast('Run '+PO_SQL+' in Supabase first','e');
+  if(!fyGuard())return;
+  var p=id?poGet(id):null;
+  if(p&&['Draft','Declined'].indexOf(poState(p))<0)return toast('This order can no longer be changed','e');
+  var isNew=!p,src=p||pre||{};
+  var L=poLines(src).map(function(l){var o={};Object.keys(l).forEach(function(k){o[k]=l[k];});if(isNew)delete o.pl;return o;});
+  var blank=function(){return {c:'',t:'',n:'',q:1,u:'',p:0,d:0,v:15};};
+  if(!L.length)L.push(blank());
+  var g=function(i){return document.getElementById(i);},busy=false;
+  var where=src.job_ref?'job':src.bu?src.bu:'job';
+  var f=function(l,i,v,x){return '<div class="mfr"><label>'+l+'</label><input id="'+i+'" value="'+esc(v===undefined||v===null?'':v)+'" '+(x||'')+'></div>';};
+  openM('<div class="mtitle">'+(isNew?'New purchase order':'Purchase order, '+(poState(p)==='Declined'?'declined':'draft'))+'</div>'
+   +(p&&poState(p)==='Declined'?'<div style="background:#fff5f5;border-left:3px solid #C0392B;padding:9px 13px;font-size:12px;margin-bottom:12px">Declined by '+esc((poReq(p)||{}).declined_by||'')+': '+esc((poReq(p)||{}).decline_note||'')+'</div>':'')
+   +'<div class="f2"><div class="mfr"><label>This order is for</label><select id="poFor"><option value="job">An MM number</option><option value="STOCK"'+(normBU(where)==='STOCK'?' selected':'')+'>Stock</option>'
+     +BUS.map(function(b){return '<option value="'+esc(b)+'"'+(where===b?' selected':'')+'>'+esc(b)+' running cost</option>';}).join('')+'</select></div>'
+   +'<div class="mfr" id="poRefBox"><label>MM number (the reference)</label><input id="poRef" list="poRefL" value="'+esc(src.job_ref||'')+'" placeholder="MM1976" autocomplete="off"><datalist id="poRefL">'
+     +orders.filter(function(o){return !o.invoiced&&o.status!=='Cancelled';}).map(function(o){return '<option value="'+esc(o.ref)+'">'+esc(o.client||'')+'</option>';}).join('')+'</datalist><div id="poRefI" style="font-size:11px;color:var(--muted);margin-top:3px"></div></div></div>'
+   +'<div class="f2"><div class="mfr"><label>Supplier</label><input id="poSup" list="poSupL" value="'+esc(src.supplier||'')+'" autocomplete="off" placeholder="Start typing a name"><datalist id="poSupL"></datalist><div id="poSupI" style="font-size:11px;color:var(--muted);margin-top:3px"></div></div>'
+   +'<div class="f2">'+f('Order date','poD',String((isNew?'':src.order_date)||td()).slice(0,10),'type="date"')+f('Due date','poDue',isNew?'':String(src.due_date||'').slice(0,10),'type="date"')+'</div></div>'
+   +'<div id="poWait"></div>'
+   +'<div class="tw" style="overflow:visible"><table id="poGrid" style="width:100%"><thead><tr><th style="width:158px">Code</th><th>Description and note</th><th style="width:74px">Qty</th><th style="width:62px">Unit</th><th style="width:100px">Price excl</th><th style="width:62px">Disc %</th><th style="width:70px">VAT</th><th class="num" style="width:108px">Excl VAT</th><th style="width:34px"></th></tr></thead><tbody id="poLs"></tbody></table></div>'
+   +'<datalist id="poCodeL"></datalist>'
+   +'<div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin:9px 0 12px"><div><button class="btn btn-sm" id="poAdd">+ Add line</button></div><div id="poTot" style="font-size:12px;line-height:1.8;text-align:right"></div></div>'
+   +'<div class="f2">'+f('Overall discount %','poDisc',num(src.disc_pct),'type="text" inputmode="decimal"')+f('Note for whoever approves','poWhy',src.why)+'</div>'
+   +'<div class="mfr"><label>Printed under PLEASE NOTE</label><textarea id="poNote" rows="2">'+esc(src.notes===undefined||src.notes===null?PO_NOTE:src.notes)+'</textarea></div>'
+   +'<div id="poRoute" style="font-size:12px;color:var(--muted)"></div>'
+   +'<div class="mfoot"><button class="btn" id="poX">Cancel</button><button class="btn" id="poPrev">Preview</button><button class="btn" id="poDr">Save draft</button><button class="btn btn-p" id="poSend">Send for approval</button></div>',true);
+  var cell=function(i,k,v,x){return '<input class="poI" data-i="'+i+'" data-k="'+k+'" value="'+esc(v===undefined||v===null?'':v)+'" '+(x||'')+' style="width:100%;padding:6px 7px;border:1px solid var(--border);border-radius:6px;font-size:12px;font-family:inherit">';};
+  var dec=function(v){return String(v===undefined||v===null?'':v).replace('.',',');};
+  var draw=function(){
+    g('poLs').innerHTML=L.map(function(l,i){
+      return '<tr style="vertical-align:top"><td>'+cell(i,'c',l.c,'list="poCodeL" autocomplete="off"')+'</td><td>'+cell(i,'t',l.t,'placeholder="What is being ordered"')
+       +'<div style="margin-top:4px">'+cell(i,'n',l.n,'placeholder="Note, e.g. Quote Ref: 808569"')+'</div><div class="poH" data-i="'+i+'" style="font-size:11px;color:var(--muted);margin-top:2px"></div></td>'
+       +'<td>'+cell(i,'q',dec(l.q),'inputmode="decimal"')+'</td><td>'+cell(i,'u',l.u)+'</td><td>'+cell(i,'p',dec(l.p),'inputmode="decimal"')+'</td><td>'+cell(i,'d',dec(l.d),'inputmode="decimal"')+'</td>'
+       +'<td><select class="poI" data-i="'+i+'" data-k="v" style="padding:6px 4px;border:1px solid var(--border);border-radius:6px;font-size:12px"><option value="15">15%</option><option value="0"'+(num(l.v)?'':' selected')+'>0%</option></select></td>'
+       +'<td class="num poE" data-i="'+i+'" style="font-weight:600;padding-top:13px"></td><td><button class="btn-g poRm" data-i="'+i+'" title="Remove this line" style="color:#C0392B;font-size:15px">\u00d7</button></td></tr>';}).join('');
+    sums();hints();};
+  var hints=function(){Array.prototype.forEach.call(document.querySelectorAll('.poH'),function(e){
+    var l=L[+e.getAttribute('data-i')],w=l&&l.c?lastPaid(l.c):null;
+    e.innerHTML=(l&&l.pl?'<b>Already on the job, this orders it.</b> ':'')+(w?'Last paid '+R2(w.price)+' to '+esc(w.supplier)+(w.date?' on '+fd(w.date):''):'');});};
+  var cur=function(){return {disc_pct:gvn('poDisc'),lines:L};};
+  var sums=function(){
+    Array.prototype.forEach.call(document.querySelectorAll('.poE'),function(e){var l=L[+e.getAttribute('data-i')];if(l)e.textContent=R2(poLine(l).excl);});
+    var t=poTotals(cur());
+    g('poTot').innerHTML=(t.disc?'Discount '+R2(t.disc)+'<br>':'')+'Excl VAT <b>'+R2(t.excl)+'</b><br>VAT '+R2(t.vat)+'<br>Total <b style="font-size:14px">'+R2(t.incl)+'</b>';
+    g('poRoute').innerHTML=t.excl>0?(t.excl>OA_LIMIT?'Above '+R(OA_LIMIT)+' excl VAT: Tian approves, or Lize if he cannot, then Martin releases it.':'Up to '+R(OA_LIMIT)+' excl VAT: Tian approves, or Lize if he cannot.')+' It gets its PO number then.':'';};
+  var wait=function(){
+    var ref=g('poFor').value==='job'?normRef(gv('poRef')):'',W=ref?poWaiting(ref,p&&p.id).filter(function(l){return !L.some(function(x){return x.pl===l.id;});}):[];
+    g('poWait').innerHTML=!W.length?'':'<div style="background:#ebf4ff;border:1px solid #bee3f8;border-radius:8px;padding:10px 13px;margin-bottom:12px;font-size:12px"><b>'+W.length+' line'+(W.length===1?' is':'s are')+' already on '+esc(ref)+' without an order.</b> '
+      +'Add from here rather than typing it again, or the job would carry the cost twice.<div style="max-height:130px;overflow:auto;margin-top:6px">'
+      +W.map(function(l){return '<div style="display:flex;gap:9px;align-items:center;padding:3px 0"><button class="btn btn-sm poTake" data-id="'+esc(l.id)+'">Add</button><span>'+esc([l.mm_code,l.descr].filter(Boolean).join(' \u00b7 '))+' <span style="color:var(--muted)">'+num(l.qty)+' at '+R2(l.unit_price)+(l.supplier?', '+esc(l.supplier):'')+'</span></span></div>';}).join('')+'</div></div>';};
+  var refI=function(){
+    var job=g('poFor').value==='job';g('poRefBox').style.display=job?'':'none';
+    var o=job?findOrder(gv('poRef')):null;
+    g('poRefI').innerHTML=!job||!gv('poRef').trim()?'':o?esc(o.client||'')+' \u00b7 '+esc(o.bu||'')+(isClosed(o.ref)?' <b style="color:#C0392B">\u00b7 this job is closed</b>':''):'<span style="color:#C0392B">Not on the Order Book</span>';wait();};
+  var supI=function(){
+    var q=gv('poSup').toLowerCase().trim(),s=poFindSup(q);
+    g('poSupL').innerHTML=sups.filter(function(x){return !supBlocked(x)&&(!q||String(x.name).toLowerCase().indexOf(q)>=0);}).slice(0,50).map(function(x){return '<option value="'+esc(x.name)+'">'+esc(x.city||'')+'</option>';}).join('');
+    var i=s?poSupInfo(s):null;
+    g('poSupI').innerHTML=!q?'':!s?'Choose one from the list. A new supplier is added on the Suppliers tab first.':supBlocked(s)?'<b style="color:#C0392B">This supplier is blocked</b>'
+      :[i.terms,i.vat?'VAT '+i.vat:'no VAT number',i.email||'<span style="color:#B45309">no email address on file</span>'].filter(Boolean).map(function(x){return x.indexOf('<')===0?x:esc(x);}).join(' \u00b7 ');};
+  draw();refI();supI();
+  g('poFor').addEventListener('change',refI);g('poRef').addEventListener('input',refI);g('poSup').addEventListener('input',supI);g('poDisc').addEventListener('input',sums);
+  var set=function(e){
+    var k=e.target.getAttribute('data-k'),l=L[+e.target.getAttribute('data-i')];if(!k||!l)return;
+    l[k]=['q','p','d','v'].indexOf(k)>=0?num(e.target.value):e.target.value;
+    if(k==='c'){
+      var q=String(l.c).toLowerCase().trim(),hit=null;
+      icat.forEach(function(c){if(normRef(c.mm_code)===normRef(l.c))hit=c;});
+      if(hit&&!String(l.t).trim()){l.t=hit.final_desc||hit.short_desc||'';if(!l.u)l.u=hit.uom||'';l.e=hit.element||'';
+        var box=document.querySelector('.poI[data-k="t"][data-i="'+e.target.getAttribute('data-i')+'"]'),ub=document.querySelector('.poI[data-k="u"][data-i="'+e.target.getAttribute('data-i')+'"]');
+        if(box)box.value=l.t;if(ub)ub.value=l.u;}
+      if(q.length>1&&!hit)g('poCodeL').innerHTML=icat.filter(function(c){return ((c.mm_code||'')+' '+(c.final_desc||c.short_desc||'')).toLowerCase().indexOf(q)>=0;}).slice(0,40)
+        .map(function(c){return '<option value="'+esc(c.mm_code)+'">'+esc(c.final_desc||c.short_desc||'')+'</option>';}).join('');
+      hints();}
+    sums();};
+  g('poLs').addEventListener('input',set);g('poLs').addEventListener('change',set);
+  g('poLs').addEventListener('click',function(e){var b=e.target.closest('.poRm');if(!b)return;L.splice(+b.getAttribute('data-i'),1);if(!L.length)L.push(blank());draw();wait();});
+  g('poAdd').addEventListener('click',function(){L.push(blank());draw();});
+  g('poWait').addEventListener('click',function(e){
+    var b=e.target.closest('.poTake');if(!b)return;
+    var l=plines.filter(function(x){return String(x.id)===b.getAttribute('data-id');})[0];if(!l)return;
+    if(L.length===1&&!String(L[0].t).trim()&&!L[0].p)L.length=0;
+    L.push({c:l.mm_code||'',t:l.descr||'',n:l.quote_ref?'Quote Ref: '+l.quote_ref:'',q:num(l.qty)||1,u:l.uom||'',p:num(l.unit_price),d:0,v:15,e:l.cost_element||'',pl:l.id});
+    if(!gv('poSup').trim()&&l.supplier){g('poSup').value=l.supplier;supI();}
+    draw();wait();});
+  /* read it and, for an approval, insist on what a supplier needs */
+  var read=function(full){
+    var job=g('poFor').value==='job',ref=normRef(gv('poRef')),o=job&&ref?findOrder(ref):null,s=poFindSup(gv('poSup'));
+    var X=L.filter(function(l){return String(l.t).trim()||String(l.c).trim()||num(l.p);});
+    if(job&&ref&&!o)throw new Error(ref+' is not on the Order Book');
+    if(gv('poSup').trim()&&!s)throw new Error('Choose a supplier from the list');
+    if(gvn('poDisc')<0||gvn('poDisc')>=100)throw new Error('The overall discount must be below 100%');
+    X.forEach(function(l,i){if(num(l.q)<0||num(l.p)<0||num(l.d)<0||num(l.d)>100)throw new Error('Check the figures on line '+(i+1));});
+    if(full){
+      if(job&&!o)throw new Error('Which MM number is this for?');
+      if(o&&o.status==='Cancelled')throw new Error(o.ref+' is cancelled');
+      if(o&&isClosed(o.ref))throw new Error(o.ref+' is closed. Reopen the job before ordering against it');
+      if(!s)throw new Error('Which supplier?');
+      if(supBlocked(s))throw new Error(s.name+' is inactive or suspended');
+      if(!gv('poD'))throw new Error('Give the order date');
+      if(!gv('poDue'))throw new Error('When is it due?');
+      if(gv('poDue')<gv('poD'))throw new Error('The due date is before the order date');
+      if(!X.length)throw new Error('Add at least one line');
+      X.forEach(function(l,i){if(!String(l.t).trim())throw new Error('Line '+(i+1)+' needs a description');if(!(num(l.q)>0))throw new Error('Line '+(i+1)+' needs a quantity');if(!(num(l.p)>0))throw new Error('Line '+(i+1)+' needs a price');});
+    }
+    var b={job_ref:o?o.ref:'',bu:job?(o&&o.bu)||'':g('poFor').value,supplier_id:s?s.id:null,supplier:s?s.name:'',supplier_info:poSupInfo(s),order_date:gv('poD')||null,due_date:gv('poDue')||null,
+      disc_pct:gvn('poDisc'),lines:X,notes:gv('poNote').trim(),why:gv('poWhy').trim(),updated_by:poMe(),updated_at:new Date().toISOString()};
+    var t=poTotals(b);b.total_disc=t.disc;b.total_excl=t.excl;b.total_vat=t.vat;b.total_incl=t.incl;
+    return b;};
+  var save=function(b){
+    if(isNew){b.created_by=b.updated_by;b.status='Draft';}
+    return (isNew?dbPost('purchase_orders',b):dbPatch('purchase_orders','id=eq.'+encodeURIComponent(p.id)+'&status=eq.'+p.status,b)).then(function(r){
+      if(!r||!r.length)throw new Error('Somebody else has changed this order. Open it again');
+      isNew=false;p=r[0];return p;});};
+  g('poX').addEventListener('click',closeM);
+  g('poPrev').addEventListener('click',function(){try{poShowPdf(read(false),true);}catch(e){toast(e.message,'e');}});
+  g('poDr').addEventListener('click',function(){
+    if(busy)return;var b;try{b=read(false);}catch(e){return toast(e.message,'e');}
+    busy=true;save(b).then(loadPO).then(function(){closeM();poBack();toast('Draft saved','s');}).catch(function(e){busy=false;toast(e.message,'e');});});
+  g('poSend').addEventListener('click',function(){
+    if(busy)return;var b;try{b=read(true);}catch(e){return toast(e.message,'e');}
+    if(!poStart())return toast('The next PO number must be set first, on the Procurement page','e');
+    if(oaMissing)return toast('Run MM_Platform_v140_order_approvals.sql in Supabase first','e');
+    if(!(b.total_excl>0))return toast('The order comes to nothing','e');
+    busy=true;
+    save(b).then(function(q){return poAsk(q);}).then(function(req){
+      return Promise.all([loadPO(),loadOrdAppr()]).then(function(){
+        closeM();poBack();toast(req+' sent to Tian for approval','s');
+        var a=null;oappr.forEach(function(x){if(x.req_no===req)a=x;});if(a&&oaMay(a))oaOpen(a.id);});})
+    .catch(function(e){busy=false;loadPO();toast(e.message,'e');});});
+}
+/* go back to where the person was: an order can be raised from three pages */
+function poBack(){if(curTab==='job'||curTab==='wip'||curTab==='buyer')go(curTab);else if(accMay('buyer'))go('buyer');}
+function poAsk(p){
+  var L=poLines(p),y=new Date().getFullYear(),now=new Date().toISOString();
+  var b={job_ref:p.job_ref||'',bu:p.bu||'',supplier:p.supplier,descr:L.map(function(l){return num(l.q)+' x '+l.t;}).join('; ').slice(0,400),po_no:'',amount:num(p.total_excl),
+    why:p.why||'',needs_final:num(p.total_excl)>OA_LIMIT,status:'Pending',raised_by:poMe(),raised_at:now};
+  var send=function(left){
+    return loadOrdAppr().then(function(){
+      var n=0,pre='OA-'+y+'-';oappr.forEach(function(a){if(String(a.req_no||'').indexOf(pre)===0)n=Math.max(n,+String(a.req_no).slice(pre.length)||0);});
+      b.req_no=pre+String(n+1).padStart(4,'0');return dbPost('order_approvals',b);
+    }).catch(function(e){if(left&&/duplicate|unique/i.test(e.message||''))return send(left-1);throw e;});};
+  return send(3).then(function(){return dbPatch('purchase_orders','id=eq.'+encodeURIComponent(p.id),{status:'Approval',req_no:b.req_no});})
+    .then(function(){logAudit('purchase order sent for approval','purchase order',b.req_no,b.supplier+' '+R2(b.amount)+(b.job_ref?' '+b.job_ref:''));return b.req_no;});
+}
+
+/* ── placing it ──────────────────────────────────────────────────────── */
+function poIssue(id){
+  var p,q='id=eq.'+encodeURIComponent(id),a,L;
+  return Promise.all([dbGetAll('purchase_orders'),dbGetAll('order_approvals'),dbGetAll('procurement_lines'),loadEU()]).then(function(r){
+    porders=r[0]||[];oappr=r[1]||[];L=r[2]||[];p=poGet(id);
+    if(!p)throw new Error('That order is no longer there');
+    if(p.status==='Placed')return;
+    a=poReq(p);
+    if(p.status!=='Approval'||!a||a.status!=='Released')throw new Error('That order has not been released');
+    if(Math.abs(num(a.amount)-num(p.total_excl))>0.01||Math.abs(poTotals(p).excl-num(a.amount))>0.01)throw new Error('The order no longer matches what was approved');
+    var give=function(left){
+      if(p.po_no)return Promise.resolve();
+      var n=poNext(porders,L);if(!n)return Promise.reject(new Error('The next PO number has not been set'));
+      return dbPatch('purchase_orders',q+'&po_no=is.null',{po_no:'PO'+n}).then(function(x){
+        if(x&&x.length){p=x[0];return;}
+        return dbGetAll('purchase_orders').then(function(z){porders=z;p=poGet(id);if(!p||!p.po_no)throw new Error('The order could not be numbered');});
+      }).catch(function(e){if(left&&/duplicate|unique/i.test(e.message||''))return dbGetAll('purchase_orders').then(function(z){porders=z;p=poGet(id);return give(left-1);});throw e;});};
+    return give(5).then(function(){
+      var have={},seq=0,T=poLines(p),k=1-num(p.disc_pct)/100,me=poMe(),now=new Date().toISOString(),add=[],fix=[];
+      L.forEach(function(l){if(String(l.po_id||'')===String(p.id))have[+l.po_seq]=1;if(p.job_ref&&sameRef(l.job_ref,p.job_ref))seq=Math.max(seq,+l.seq||0);});
+      T.forEach(function(l,i){
+        if(have[i+1])return;
+        var c=poLine(l),qr=String(l.n||'').match(/quote\s*ref[.:\s]*([^\s,;]+)/i);
+        var b={job_ref:p.job_ref||'',mm_code:l.c||'',descr:l.t||'',uom:l.u||'',supplier:p.supplier,qty:num(l.q),unit_price:Math.round(c.excl*k/num(l.q)*1e6)/1e6,
+          po_no:p.po_no,po_date:String(p.order_date).slice(0,10),eta:String(p.due_date).slice(0,10),eta_original:String(p.due_date).slice(0,10),status:'On order',
+          po_id:p.id,po_seq:i+1,updated_by:me,updated_at:now};
+        var old=l.pl?L.filter(function(x){return String(x.id)===String(l.pl);})[0]:null;
+        if(old&&!old.po_no){if(qr)b.quote_ref=qr[1];if(l.e)b.cost_element=l.e;fix.push([old.id,b]);return;}
+        b.quote_ref=qr?qr[1]:'';b.cost_element=l.e||'';b.terms=(p.supplier_info||{}).terms||'';b.bu=p.job_ref?null:p.bu;b.source='po';b.seq=++seq;add.push(b);});
+      return Promise.all(fix.map(function(x){return dbPatch('procurement_lines','id=eq.'+encodeURIComponent(x[0]),x[1]).then(function(z){if(!z||!z.length)throw new Error('A job line could not be updated');});}))
+        .then(function(){return add.length?dbPost('procurement_lines',add):null;});
+    }).then(function(){return dbPatch('purchase_orders',q,{status:'Placed',placed_at:new Date().toISOString()});})
+      .then(function(){return dbPatch('order_approvals','id=eq.'+encodeURIComponent(a.id),{po_no:p.po_no}).catch(function(){});})
+      .then(function(){logAudit('purchase order placed','purchase order',p.po_no,p.supplier+' '+R2(p.total_excl)+' excl VAT \u00b7 '+poWhere(p));});
+  }).then(function(){return Promise.all([loadPO(),loadOrdAppr(),loadProc()]);}).then(function(){mxClear();return poGet(id);});
+}
+/* called by the approval box the moment an order is released */
+function poReleased(req){
+  var p=null;porders.forEach(function(x){if(x.req_no===req&&x.status==='Approval')p=x;});
+  if(!p)return Promise.resolve(null);
+  return poIssue(p.id);}
+function poPlace(id){
+  poIssue(id).then(function(p){closeM();poBack();toast(p.po_no+' placed','s');poView(id);}).catch(function(e){loadPO();toast(e.message,'e');});}
+
+/* ── looking at one ──────────────────────────────────────────────────── */
+function poView(id){
+  var p=poGet(id);if(!p)return toast('That order is no longer there','e');
+  var s=poState(p),a=poReq(p),got=poGot(p),may=poMay(),g=function(i){return document.getElementById(i);};
+  var st=a?oaSteps(a):[];
+  if(p.placed_at)st.push('Placed '+fd(String(p.placed_at).slice(0,10)));
+  if(p.emailed_at)st.push('Email to '+(p.emailed_to||'the supplier')+' prepared by '+(p.emailed_by||'')+' '+fd(String(p.emailed_at).slice(0,10)));
+  if(p.cancelled_at)st.push('Cancelled by '+(p.cancelled_by||'')+': '+(p.cancel_note||''));
+  openM('<div class="mtitle">'+(p.po_no?esc(p.po_no):'Purchase order')+' \u00b7 '+esc(p.supplier||'no supplier yet')+'</div>'
+   +'<div style="font-size:13px;line-height:1.8;margin-bottom:10px">'+poBadge(p)+(got?' <span class="badge b-done">delivered</span>':'')+' &nbsp; <b>'+esc(poWhere(p)||'no MM number yet')+'</b> \u00b7 ordered '+fd(String(p.order_date||'').slice(0,10))+' \u00b7 due '+fd(String(p.due_date||'').slice(0,10))
+   +'<div style="font-size:12px;color:var(--muted)">Raised by '+esc(p.created_by||'')+(st.length?'<br>'+st.map(esc).join('<br>'):'')+'</div></div>'
+   +'<div class="tw" style="max-height:300px"><table style="min-width:0;width:100%"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price excl</th><th class="num">Disc %</th><th class="num">Excl VAT</th><th class="num">Incl VAT</th></tr></thead><tbody>'
+   +poLines(p).map(function(l){var c=poLine(l);return '<tr><td style="white-space:normal">'+(l.c?'<span class="mono">'+esc(l.c)+'</span> ':'')+esc(l.t)+(l.n?'<div style="font-size:11px;color:var(--muted)">'+esc(l.n)+'</div>':'')+'</td><td class="num">'+num(l.q)+(l.u?' '+esc(l.u):'')+'</td><td class="num">'+R2(l.p)+'</td><td class="num">'+(num(l.d)?num(l.d)+'%':'\u2014')+'</td><td class="num">'+R2(c.excl)+'</td><td class="num">'+R2(c.incl)+'</td></tr>';}).join('')
+   +'</tbody></table></div><div style="text-align:right;font-size:13px;line-height:1.8;margin:9px 0">'+(num(p.total_disc)?'Discount '+R2(p.total_disc)+'<br>':'')+'Excl VAT <b>'+R2(p.total_excl)+'</b> \u00b7 VAT '+R2(p.total_vat)+' \u00b7 Total <b>'+R2(p.total_incl)+'</b></div>'
+   +'<div class="mfoot" style="flex-wrap:wrap">'
+   +(may&&s!=='Cancelled'?'<button class="btn btn-del" id="pvCan">'+(s==='Draft'?'Delete draft':'Cancel order')+'</button>':'')
+   +'<button class="btn" id="pvX">Close</button>'+(may?'<button class="btn" id="pvCopy">Copy</button>':'')+'<button class="btn" id="pvPdf">View PDF</button>'
+   +(may&&s==='Placed'&&!got?'<button class="btn" id="pvGot">Goods received</button>':'')
+   +(may&&(s==='Draft'||s==='Declined')?'<button class="btn btn-p" id="pvEd">Change and send</button>':'')
+   +(a&&oaMay(a)?'<button class="btn btn-p" id="pvAp">Review approval</button>':'')
+   +(may&&s==='Released'?'<button class="btn btn-p" id="pvPl">Finish placing</button>':'')
+   +(may&&s==='Placed'?'<button class="btn btn-p" id="pvMail">'+(p.emailed_at?'Email again':'Email to supplier')+'</button>':'')+'</div>',860);
+  var on=function(i,f){if(g(i))g(i).addEventListener('click',f);};
+  on('pvX',closeM);on('pvCopy',function(){poEdit('',p);});on('pvPdf',function(){poShowPdf(p);});on('pvEd',function(){poEdit(p.id);});
+  on('pvAp',function(){oaOpen(a.id);});on('pvPl',function(){this.disabled=true;poPlace(p.id);});on('pvMail',function(){poMail(p);});on('pvCan',function(){poCancel(p);});
+  on('pvGot',function(){poReceive(p);});
+}
+function poReceive(p){
+  openM('<div class="mtitle">'+esc(p.po_no)+' received</div><div class="mfr"><label>Date everything on this order arrived</label><input type="date" id="prD" value="'+td()+'" max="'+td()+'"></div>'
+   +'<div style="font-size:12px;color:var(--muted)">For a part delivery, open the MM number and capture it on the line itself.</div>'
+   +'<div class="mfoot"><button class="btn" id="prX">Cancel</button><button class="btn btn-p" id="prGo">Save</button></div>',430);
+  document.getElementById('prX').addEventListener('click',function(){poView(p.id);});
+  document.getElementById('prGo').addEventListener('click',function(){
+    var d=gv('prD');if(!d||d>td())return toast('Give the date it arrived','e');
+    this.disabled=true;
+    Promise.all(poLedger(p).filter(function(l){return !l.actual_delivery;}).map(function(l){
+      return dbPatch('procurement_lines','id=eq.'+encodeURIComponent(l.id),{actual_delivery:d,qty_delivered:num(l.qty),status:plStatus(Object.assign({},l,{actual_delivery:d})),updated_by:poMe(),updated_at:new Date().toISOString()});}))
+    .then(function(){logAudit('goods received','purchase order',p.po_no,fd(d));return loadProc();}).then(function(){closeM();poBack();toast(p.po_no+' marked received','s');}).catch(function(e){toast(e.message,'e');});});
+}
+function poCancel(p){
+  var s=poState(p),q='id=eq.'+encodeURIComponent(p.id);
+  if(s==='Draft')return cfm('Delete this draft?','It was never sent for approval and has no number.',function(){
+    dbDel('purchase_orders',q+'&status=eq.Draft').then(loadPO).then(function(){closeM();poBack();toast('Draft deleted','s');}).catch(function(e){toast(e.message,'e');});},'Delete draft');
+  openM('<div class="mtitle">Cancel '+esc(p.po_no||p.req_no)+'?</div><div style="font-size:13px;line-height:1.7;margin-bottom:11px">'
+   +(p.po_no?'Its cost comes off '+esc(poWhere(p))+' and the number is not used again. The supplier is <b>not</b> told: let them know yourself.':'The approval request is closed with it.')+'</div>'
+   +'<div class="mfr"><label>Why</label><input id="pcW"></div><div class="mfoot"><button class="btn" id="pcX">Back</button><button class="btn btn-del" id="pcGo">Cancel the order</button></div>',460);
+  document.getElementById('pcX').addEventListener('click',function(){poView(p.id);});
+  document.getElementById('pcGo').addEventListener('click',function(){
+    var w=gv('pcW').trim(),b=this,me=poMe(),now=new Date().toISOString();if(!w)return toast('Say why it is cancelled','e');
+    b.disabled=true;
+    Promise.all([dbGetAll('procurement_lines'),dbGetAll('procurement_docs')]).then(function(r){
+      var L=(r[0]||[]).filter(function(l){return String(l.po_id||'')===String(p.id);}),took={};
+      poLines(p).forEach(function(l,i){if(l.pl)took[i+1]=1;});
+      if(L.some(function(l){return l.actual_delivery||l.inv_no||l.pay_date||num(l.inv_value);}))throw new Error('Something on this order has already been delivered or invoiced, so it cannot be cancelled');
+      if(L.some(function(l){return !took[l.po_seq]&&(r[1]||[]).some(function(d){return d.line_id===l.id;});}))throw new Error('Documents are filed against this order. Remove them from the job first');
+      /* the order first: once it reads cancelled nothing can place it again */
+      return dbPatch('purchase_orders',q,{status:'Cancelled',cancelled_at:now,cancelled_by:me,cancel_note:w}).then(function(){
+        return Promise.all(L.map(function(l){
+          return took[l.po_seq]?dbPatch('procurement_lines','id=eq.'+encodeURIComponent(l.id),{po_no:'',po_date:null,po_id:null,po_seq:null,eta:null,eta_original:null,status:'Awaiting PO',updated_by:me,updated_at:now})
+            :dbDel('procurement_lines','id=eq.'+encodeURIComponent(l.id)).then(function(x){if(x&&x.ok===false)throw new Error('A line could not be taken off the job');});}));});
+    }).then(function(){
+      var a=poReq(p);if(a&&(a.status==='Pending'||a.status==='Final'))return dbPatch('order_approvals','id=eq.'+encodeURIComponent(a.id),{status:'Declined',declined_by:me,declined_at:now,decline_note:'Order cancelled: '+w});
+    }).then(function(){logAudit('purchase order cancelled','purchase order',p.po_no||p.req_no,w);return Promise.all([loadPO(),loadOrdAppr(),loadProc()]);})
+    .then(function(){closeM();poBack();toast((p.po_no||'Order')+' cancelled','s');}).catch(function(e){b.disabled=false;toast(e.message,'e');});});
+}
+function poFile(p){return safeName([p.supplier,poWhere(p),p.po_no||'DRAFT',String(p.order_date||'').slice(0,10)].filter(Boolean).join(' - '))+'.pdf';}
+function poMail(p){
+  var s=null;sups.forEach(function(x){if(String(x.id)===String(p.supplier_id))s=x;});
+  var L=['Good day'+(s&&s.contact_person?' '+s.contact_person:'')+',','','Please find attached our purchase order '+p.po_no+(p.job_ref?', reference '+normRef(p.job_ref):'')+'.',
+    'We need delivery by '+fd(String(p.due_date).slice(0,10))+'. Please confirm the order and the delivery date by reply.','','Please show '+p.po_no+' on your invoice and send it to info@mineminerals.co.za and accounts@mineminerals.co.za.','','Thank you,',poMe(),'Mine Minerals Supplies and Services'];
+  openM('<div class="mtitle">Email '+esc(p.po_no)+'</div><div class="mfr"><label>To</label><input id="pmT" value="'+esc((s&&s.email)||(p.supplier_info||{}).email||'')+'" placeholder="orders@supplier.co.za"></div>'
+   +'<div class="mfr"><label>Message</label><textarea id="pmB" style="height:230px">'+esc(L.join('\n'))+'</textarea></div><div class="mfr"><label>Open the draft with</label>'+mailSelect('pmM')+'</div><div id="pmH" style="font-size:12px;color:var(--muted);line-height:1.6"></div>'
+   +'<div class="mfoot"><button class="btn" id="pmX">Cancel</button><button class="btn btn-p" id="pmGo">Open the draft</button></div>',600);
+  bindMailSelect('pmM');
+  var hint=function(){document.getElementById('pmH').innerHTML=mailMode()==='eml'?'The order is attached. Open the downloaded draft, check it and press Send.':'This choice cannot attach a file, so the PDF downloads beside it for you to attach.';};
+  hint();document.getElementById('pmM').addEventListener('change',hint);
+  document.getElementById('pmX').addEventListener('click',function(){poView(p.id);});
+  document.getElementById('pmGo').addEventListener('click',function(){
+    var to=gv('pmT').trim(),body=gv('pmB');if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to))return toast('Give the supplier\u2019s email address','e');
+    var u=poPdf(p),bin='';for(var i=0;i<u.length;i++)bin+=String.fromCharCode(u[i]);
+    if(mailMode()!=='eml')poSave(p);
+    mailOpen(to,'Purchase Order '+p.po_no+(p.job_ref?' - '+normRef(p.job_ref):''),body,p.po_no+' '+p.supplier,{name:poFile(p),b64:btoa(bin)});
+    dbPatch('purchase_orders','id=eq.'+encodeURIComponent(p.id),{emailed_at:new Date().toISOString(),emailed_to:to,emailed_by:poMe()})
+      .then(function(){logAudit('purchase order email prepared','purchase order',p.po_no,to);return loadPO();}).then(function(){closeM();poBack();}).catch(function(e){toast(e.message,'e');});});
+}
+function poSave(p){
+  var u=URL.createObjectURL(new Blob([poPdf(p)],{type:'application/pdf'})),a=document.createElement('a');a.href=u;a.download=poFile(p);document.body.appendChild(a);a.click();
+  setTimeout(function(){a.remove();URL.revokeObjectURL(u);},2000);}
+/* over whatever is open, so a half-written order is not lost behind it */
+function poShowPdf(p){
+  var was=document.getElementById('poPv');if(was)was.remove();
+  var u=URL.createObjectURL(new Blob([poPdf(p)],{type:'application/pdf'})),el=document.createElement('div');
+  el.id='poPv';el.style.cssText='position:fixed;inset:0;background:rgba(15,25,38,.72);z-index:100000;display:flex;flex-direction:column;padding:18px;gap:10px';
+  el.innerHTML='<div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" id="pvDl">Download</button><button class="btn btn-p" id="pvCl">Close</button></div><iframe title="Purchase order" src="'+u+'" style="flex:1;border:0;border-radius:8px;background:#fff"></iframe>';
+  document.body.appendChild(el);
+  document.getElementById('pvDl').addEventListener('click',function(){poSave(p);});
+  document.getElementById('pvCl').addEventListener('click',function(){el.remove();URL.revokeObjectURL(u);});
+}
+
+/* ── the document, to the same measurements as the Sage one ──────────── */
+var PO_W={r:[278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584,350,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,278,333,556,556,556,556,260,556,333,737,370,556,584,333,737,333,400,584,333,333,333,556,537,278,333,333,365,556,834,834,834,611,667,667,667,667,667,667,1000,722,667,667,667,667,278,278,278,278,722,722,778,778,778,778,778,584,778,722,722,722,722,667,667,611,556,556,556,556,556,556,889,500,556,556,556,556,278,278,278,278,556,556,556,556,556,556,556,584,611,556,556,556,556,500,556,500],
+  b:[278,333,474,556,556,889,722,238,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,333,333,584,584,584,611,975,722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,667,778,722,667,611,722,667,944,667,667,611,333,278,333,584,556,333,556,611,556,611,556,333,611,611,278,278,556,278,889,611,611,611,611,389,556,333,611,556,778,556,556,500,389,280,389,584,350,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,278,333,556,556,556,556,280,556,333,737,370,556,584,333,737,333,400,584,333,333,333,611,556,278,333,333,365,556,834,834,834,611,722,722,722,722,722,722,1000,722,667,667,667,667,278,278,278,278,722,722,778,778,778,778,778,584,778,722,722,722,722,667,667,611,556,556,556,556,556,556,889,556,556,556,556,556,278,278,278,278,611,611,611,611,611,611,611,584,611,611,611,611,611,556,611,556]};
+var PO_LOGO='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ubgDkex9RXBaZ4A1S81GS3vVNrbxNiSYc7v9z1+vb9KYjnNM0TUPEl99h09PkB/fTN9xB7n+ley+G/C2n+GbPyrVN87j97Ow+Z/8B7Vf0zS7PR7FLOxhWKFOw6k+pPc1cpDCiiigAooooAKKKKACiiigAooooAKKKKACiiigArjfif8A8iXN/wBdo/512Vcb8T/+RLm/67R/zoA8MooopiCiiigAqSD/AF8f+8KjqSD/AF8f+8KAPqGiiikMKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAK5fx/wD8iw3/AF1X+tdRXL+P/wDkWG/66r/Wt8N/Gj6nNjP93n6Hk9FFFfSHyYUUUUAFKv3h9aSlX7w+tAj3XTDnSrM+sCf+girVVNL/AOQRZf8AXBP/AEEVbr5aXxM+0h8KCiiipKCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigArjfif/yJc3/XaP8AnXZVxvxP/wCRLm/67R/zoA8MooopiCiiigAqSD/Xx/7wqOpIP9fH/vCgD6hooopDCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACuX8f/8AIsN/11X+tdRXL+P/APkWG/66r/Wt8N/Gj6nNjP8Ad5+h5PRRRX0h8mFFFFABSr94fWkpV+8PrQI900v/AJBFl/1wT/0EVbqppf8AyCLL/rgn/oIq3Xy0viZ9pD4UFFFFSUFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABXG/E/wD5Eub/AK7R/wA67KsnxFoUXiLSG0+aZ4UZ1bcgBPFAHzhRXr3/AAqDTv8AoJ3P/fC0f8Kg07/oJ3P/AHwtMR5DRXr3/CoNO/6Cdz/3wtH/AAqDTv8AoJ3P/fC0AeQ1JB/r4/8AeFetf8Kg07/oJ3P/AHwtKnwi09HVhqdzwc/cWgD0aiiikMKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiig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';
+/* characters the PDF fonts carry; anything else becomes the nearest plain one */
+function poTxt(s){
+  return String(s===undefined||s===null?'':s).replace(/[\u2018\u2019]/g,"'").replace(/[\u201c\u201d]/g,'"').replace(/[\u2010-\u2015\u2212]/g,'-').replace(/[\u202f\u00a0\t]/g,' ').replace(/\u2026/g,'...').replace(/\u2022/g,'-').replace(/\u2264/g,'<=').replace(/\u2265/g,'>=').replace(/[\u2300\u2205]/g,'\u00d8').replace(/[^\n\x20-\x7e\u00a1-\u00ff]/g,'?');}
+function poWid(s,b,z){var t=0,W=PO_W[b?'b':'r'];for(var i=0;i<s.length;i++)t+=W[s.charCodeAt(i)-32]||556;return t*z/1000;}
+function poWrap(s,b,z,w){
+  var out=[];poTxt(s).split('\n').forEach(function(par){par=par.trim();
+    var ln='';par.split(' ').forEach(function(x){
+      while(poWid(x,b,z)>w){                      /* one word wider than the column */
+        if(ln){out.push(ln);ln='';}
+        var n=x.length;while(n>1&&poWid(x.slice(0,n),b,z)>w)n--;out.push(x.slice(0,n));x=x.slice(n);}
+      var t=ln?ln+' '+x:x;if(poWid(t,b,z)>w){out.push(ln);ln=x;}else ln=t;});out.push(ln);});
+  return out;}
+function poMoney(v){var n=po2(v),s=Math.abs(n).toFixed(2).split('.');return (n<0?'-':'')+'R'+s[0].replace(/\B(?=(\d{3})+(?!\d))/g,',')+'.'+s[1];}
+/* four address rows and the postal code on the fifth, as Sage sets it */
+function poAddr(v){
+  var L=poTxt(v).split('\n').map(function(x){return x.trim();}).filter(Boolean),code='';
+  if(L.length&&/^\d{3,4}$/.test(L[L.length-1]))code=L.pop();
+  if(L.length>4)L=L.slice(0,3).concat(L.slice(3).join(', '));
+  while(L.length<4)L.push('');return L.concat(code);}
+function poPdf(p){
+  var H=841.89,T=poTotals(p),S=p.supplier_info||{},pages=[],c='';
+  var esc2=function(s){return s.replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)');};
+  var F={r:'F1',b:'F2',i:'F3'};
+  /* x is the left edge, or the right edge when r is set; y is the baseline */
+  var put=function(s,x,y,z,f,col,r,max){
+    s=poTxt(s);var w=poWid(s,f==='b',z),sq=100;if(max&&w>max){sq=max/w*100;w=max;}
+    c+='BT /'+F[f]+' '+z+' Tf '+(sq<100?sq.toFixed(1)+' Tz ':'100 Tz ')+col+' '+col+' '+col+' rg '+(r?x-w:x).toFixed(2)+' '+y.toFixed(2)+' Td ('+esc2(s)+') Tj ET\n';};
+  var Z=8.25,R1=565.9,date=function(d){return d?fd(String(d).slice(0,10)):'';};
+  var head=function(){
+    c+='q 145.72 0 0 102.05 30.64 716.96 cm /Im1 Do Q\n';
+    put('PURCHASE ORDER',418.2,804.7,15.75,'b',0);
+    [['NUMBER:',p.po_no||'DRAFT',781.5,'b'],['REFERENCE:',poWhere(p),769.3,'r'],['DATE:',date(p.order_date),758,'b'],['DUE DATE:',date(p.due_date),745.8,'r'],['OVERALL DISCOUNT %:',num(p.disc_pct).toFixed(2)+'%',733.3,'r'],['PAGE:','@@PG',721.1,'r']]
+      .forEach(function(r){put(r[0],407.7,r[2],Z,'r',.4);if(r[1]==='@@PG')c+='@@PG@@';else put(r[1],R1,r[2],Z,r[3],.4,true,r[0].length>12?60:95);});
+    put('FROM',23.8,656,9,'b',.6);put('TO',308.9,656,9,'b',.6);
+    poWrap(PO_FROM.name,true,13,270).slice(0,2).forEach(function(s,i){put(s,23.8,640.8-15*i,13,'b',0);});
+    var N=poWrap(String(p.supplier||'').toUpperCase(),true,13,262);if(N.length>2)N=[N[0],N.slice(1).join(' ')];
+    N.forEach(function(s,i){put(s,308.9,640.8-15*i,13,'b',0,false,262);});
+    put('VAT NO:',23.8,607.4,Z,'b',.4);put(PO_FROM.vat,63.2,607.4,Z,'b',.4);
+    put('SUPPLIER VAT NO:',308.9,607.4,Z,'b',.4);if(S.vat)put(S.vat,390,607.4,Z,'b',.4);
+    [['POSTAL ADDRESS:',23.8,24.4,594.1,583.4,PO_FROM.postal,126],['PHYSICAL ADDRESS:',156.8,156.8,594.1,583.4,PO_FROM.physical,146],['POSTAL ADDRESS:',308.9,308.9,594.7,584.3,S.postal,128],['PHYSICAL ADDRESS:',442.9,442.2,595,584.3,S.physical,126]]
+      .forEach(function(a){put(a[0],a[1],a[3],Z,'b',.4);poAddr(a[5]).forEach(function(s,i){if(s)put(s,a[2],a[4]-11.98*i,Z,'r',.4,false,a[6]);});});
+    c+='.98039 g 22.43 502.68 545.95 17.91 re f .87059 g 22.43 519.09 545.95 1.5 re f 22.43 502.68 545.95 1.5 re f\n';
+    put('Description',23.8,508.9,Z,'i',.62353);
+    [['Quantity',232.8],['Excl. Price',287.8],['Disc %',342],['VAT %',384.8],['Excl. Total',475.8],['Incl. Total',567.3]].forEach(function(r){put(r[0],r[1],508.9,Z,'i',.62353,true);});};
+  var y=481.7,foot=function(){c+='.87843 G 1.5 w 23.28 139.93 m 569.23 139.93 l S\n';};
+  head();
+  poLines(p).forEach(function(l,ix){
+    var D=poWrap((l.c?l.c+' - ':'')+l.t,false,Z,164),N=l.n?poWrap(l.n,false,Z,152):[],n=poLine(l);
+    var h=9.5*(D.length-1)+(N.length?11+9.5*(N.length-1):0)+8.7;
+    if(y-h<150&&ix){foot();pages.push(c);c='';head();y=481.7;}
+    put(num(l.q).toFixed(3).replace(/\B(?=(\d{3})+(?=\.))/g,','),232.8,y,Z,'b',.2,true);put(poMoney(l.p),288,y,Z,'r',.2,true);put(num(l.d).toFixed(2)+'%',342.3,y,Z,'r',.2,true);
+    put(num(l.v).toFixed(2)+'%',384.9,y,Z,'r',.2,true);put(poMoney(n.excl),476,y,Z,'r',.2,true);put(poMoney(n.incl),567.7,y,Z,'b',.2,true);
+    D.forEach(function(s,i){put(s,24.4,y-9.5*i,Z,'i',.2);});y-=9.5*(D.length-1);
+    N.forEach(function(s,i){y-=i?9.5:11;put(s,36.6,y,Z,'i',.2);});
+    y-=8.7;c+='.87843 G .75 w 23.28 '+y.toFixed(2)+' m 569.23 '+y.toFixed(2)+' l S\n';y-=15;});
+  foot();
+  if(p.notes)poWrap('PLEASE NOTE:\n'+p.notes,false,Z,238).slice(0,11).forEach(function(s,i){put(s,24.4,120.8-9.5*i,Z,'r',0);});
+  [['Total Discount:',T.disc,120.8],['Total Exclusive:',T.excl,108.6],['Total VAT:',T.vat,96.7],['Grand Total:',T.incl,72.8]].forEach(function(r){put(r[0],417.7,r[2],Z,'r',.2);put(poMoney(r[1]),567.8,r[2],Z,'b',.2,true);});
+  put('BALANCE DUE',567.8,45.1,9,'b',.61961,true);put(poMoney(T.incl),567.8,25.4,14,'b',0,true);
+  pages.push(c);
+  pages=pages.map(function(s,i){c='';put((i+1)+'/'+pages.length,R1,721.1,Z,'r',.4,true);return s.replace('@@PG@@',function(){return c;});});
+  /* the file itself */
+  var img=atob(PO_LOGO),O=[],n0=7;
+  O[1]='<</Type/Catalog/Pages 2 0 R>>';
+  O[2]='<</Type/Pages/Count '+pages.length+'/Kids['+pages.map(function(x,i){return (n0+i*2)+' 0 R';}).join(' ')+']>>';
+  ['Helvetica','Helvetica-Bold','Helvetica-Oblique'].forEach(function(f,i){O[3+i]='<</Type/Font/Subtype/Type1/BaseFont/'+f+'/Encoding/WinAnsiEncoding>>';});
+  O[6]='<</Type/XObject/Subtype/Image/Width 714/Height 500/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length '+img.length+'>>\nstream\n'+img+'\nendstream';
+  pages.forEach(function(s,i){
+    O[n0+i*2]='<</Type/Page/Parent 2 0 R/MediaBox[0 0 595.28 841.89]/Resources<</Font<</F1 3 0 R/F2 4 0 R/F3 5 0 R>>/XObject<</Im1 6 0 R>>>>/Contents '+(n0+1+i*2)+' 0 R>>';
+    O[n0+1+i*2]='<</Length '+s.length+'>>\nstream\n'+s+'\nendstream';});
+  var ttl='Purchase Order '+(p.po_no||'DRAFT');O.push('<</Title('+esc2(poTxt(ttl))+')/Producer(MM Operations Platform)>>');
+  var out='%PDF-1.4\n%\u00e2\u00e3\u00cf\u00d3\n',at=[];
+  for(var i=1;i<O.length;i++){at[i]=out.length;out+=i+' 0 obj\n'+O[i]+'\nendobj\n';}
+  var xr=out.length;out+='xref\n0 '+O.length+'\n0000000000 65535 f \n';
+  for(i=1;i<O.length;i++)out+=String(at[i]).padStart(10,'0')+' 00000 n \n';
+  out+='trailer\n<</Size '+O.length+'/Root 1 0 R/Info '+(O.length-1)+' 0 R>>\nstartxref\n'+xr+'\n%%EOF';
+  var u=new Uint8Array(out.length);for(i=0;i<out.length;i++)u[i]=out.charCodeAt(i)&255;
+  return u;
+}
+document.addEventListener('click',function(e){
+  if(!e.target.closest)return;
+  if(e.target.closest('#poNew'))return poEdit('');
+  if(e.target.closest('#poNum'))return poNumOpen();
+  var b=e.target.closest('.poOpen');if(b)return poView(b.getAttribute('data-id'));
+  b=e.target.closest('.poNewFor');if(b)return poEdit('',{job_ref:b.getAttribute('data-ref')});
+  b=e.target.closest('.poJob');if(b)return openJobFile(b.getAttribute('data-ref'),'orders');
+  if(e.target.closest('#supSage'))return ssOpen();});
+document.addEventListener('input',function(e){if(e.target.id==='poQ'){poQ=e.target.value;var t=document.getElementById('poTb');if(t)t.innerHTML=poRows();}});
+document.addEventListener('change',function(e){if(e.target.id==='poF'){poShow=e.target.value;var t=document.getElementById('poTb');if(t)t.innerHTML=poRows();}});
+
+/* ══════════════════════════════════════════════════════════════════════
+   v127 — SUPPLIERS FROM SAGE
+   Reads a supplier list exported from Sage. Sage decides the contact
+   details, addresses, VAT number and terms. An empty cell in Sage never
+   wipes anything, and risk, BEE, reliability and verification are not
+   touched. Bank details are left out on purpose, whatever the file holds.
+   ══════════════════════════════════════════════════════════════════════ */
+var SS_F=[['name','Supplier name'],['active','Active'],['contact_person','Contact person'],['phone','Telephone'],['mobile','Mobile'],['email','Email'],['website','Website'],['vat_no','VAT number'],['cipc_reg','Company registration'],['terms','Payment terms'],['material_category','Category'],
+  ['o1','Postal address 1'],['o2','Postal address 2'],['o3','Postal address 3'],['o4','Postal address 4'],['o5','Postal code'],['h1','Physical address 1'],['h2','Physical address 2'],['h3','Physical address 3'],['h4','Physical address 4'],['h5','Physical code']];
+function ssGuess(H){
+  var m={},used={},n=H.map(function(h){return String(h||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();});
+  var bad=/bank|branch|account (no|num)|acc (no|num)|balance|credit limit|swift|iban/;
+  var pick=function(k,res){for(var r=0;r<res.length;r++)for(var i=0;i<n.length;i++)if(!used[i]&&n[i]&&!bad.test(n[i])&&res[r].test(n[i])){m[k]=i;used[i]=1;return;}};
+  /* addresses first: "postal address contact" must not be read as the contact */
+  [['o','(postal|mailing|post)( address)?'],['h','(physical|delivery|street|business)( address)?']].forEach(function(a){
+    pick(a[0]+'5',[new RegExp('^'+a[1]+'.*(code|zip)$'),new RegExp('^'+a[1]+'( line)? ?0?5$')]);
+    [1,2,3,4].forEach(function(i){pick(a[0]+i,[new RegExp('^'+a[1]+'( line)? ?0?'+i+'$')].concat(i===1?[new RegExp('^'+a[1]+'$')]:[]));});});
+  pick('name',[/^supplier name$/,/^(supplier|company|account|business) ?name$/,/^name$/,/^supplier$/,/^company$/,/^supplier description$/]);
+  pick('active',[/^(account )?active$/,/^inactive$/,/^status$/]);
+  pick('email',[/^e ?mail( address)?$/,/e ?mail/]);
+  pick('mobile',[/mobile|^cell/]);
+  pick('phone',[/^(telephone|phone|tel)( (no|number|1))?$/,/^contact (no|number)$/,/telephone|phone/]);
+  pick('contact_person',[/^contact( (name|person))?$/,/contact (name|person)/]);
+  pick('website',[/web/]);
+  pick('vat_no',[/^vat( registration)?( (no|number|reference|ref))?$/,/vat.*(no|num|ref)/,/^tax (reference|number|no)/]);
+  pick('cipc_reg',[/regist?ration (no|num)|^reg no|company reg/]);
+  pick('terms',[/^(payment )?terms/,/due days|payment days/]);
+  pick('material_category',[/^(supplier |material )?category$/]);
+  return m;}
+function ssRead(aoa){
+  /* the heading row is the one in the first 25 that names the most columns */
+  var best=-1,top=0,map={};
+  for(var i=0;i<Math.min(25,aoa.length);i++){var m=ssGuess(aoa[i]||[]),k=Object.keys(m).length;if(m.name!==undefined&&k>top){top=k;best=i;map=m;}}
+  return best<0?null:{hr:best,H:aoa[best].map(function(x){return String(x||'').trim();}),map:map,rows:aoa.slice(best+1)};}
+function ssRow(a,m,H){
+  var g=function(k){var i=m[k];return i===undefined||i<0?'':String(a[i]===undefined||a[i]===null?'':a[i]).replace(/\s+/g,' ').trim();},o={name:g('name')};
+  if(!o.name||/^(total|grand total|page \d)/i.test(o.name))return null;
+  ['contact_person','email','website','cipc_reg','material_category'].forEach(function(k){if(g(k))o[k]=g(k);});
+  ['phone','mobile'].forEach(function(k){var v=g(k);if(v)o[k]=/^[1-9]\d{8}$/.test(v)?'0'+v:v;});   /* Excel drops the first 0 */
+  if(/\d/.test(g('vat_no'))){o.vat_no=g('vat_no');o.vat_reg='Yes';}
+  if(g('terms')){o.terms=g('terms');var d=g('terms').match(/\d+/);if(d&&+d[0]<=365)o.terms_days=+d[0];}
+  var ac=g('active');if(ac){var no=/^(n|no|false|0|inactive|closed)$/i.test(ac),yes=/^(y|yes|true|1|active|open)$/i.test(ac);
+    if(no||yes)o.active=/^inactive$/i.test(H[m.active])?!yes:yes;}
+  [['o','postal_addr'],['h','physical_addr']].forEach(function(x){
+    var code=g(x[0]+'5'),L=[1,2,3,4].map(function(i){return g(x[0]+i);}).filter(Boolean);if(/^\d{1,3}$/.test(code))code=code.padStart(4,'0');
+    if(L.length)o[x[1]]=L.concat(code||[]).join('\n');});
+  return o;}
+function ssMatch(R){
+  var by={},vat={},vn=function(v){var d=String(v||'').replace(/\D/g,'');return d.length===10?d:'';};
+  sups.forEach(function(s){by[supNorm(s.name)]=s;if(s.sage_name)by[supNorm(s.sage_name)]=s;var v=vn(s.vat_no);if(v)vat[v]=vat[v]?'many':s;});
+  var seen={},out=[],dup=0;
+  R.forEach(function(r){
+    var k=supNorm(r.name);if(!k||seen[k]){if(k)dup++;return;}seen[k]=1;
+    var h=by[k],v=vat[vn(r.vat_no)],x={r:r,s:h||(v&&v!=='many'?v:null),like:null,act:''};
+    if(!x.s){var b=null,t=.74;sups.forEach(function(s){var z=supSame(r.name,s.name);if(z>t){t=z;b=s;}});if(b)x.like=b;else x.act='add';}
+    out.push(x);});
+  /* two Sage names on one supplier: the first keeps it, the rest are asked */
+  var taken={};out.forEach(function(x){if(!x.s)return;if(taken[x.s.id]){x.like=x.s;x.s=null;}else taken[x.s.id]=1;});
+  return {L:out,dup:dup};}
+function ssDiff(r,s){
+  var b={};Object.keys(r).forEach(function(k){if(k==='name')return;var a=s[k];if(String(a===undefined||a===null?'':a).trim()!==String(r[k]).trim())b[k]=r[k];});return b;}
+var ssD=null;
+function ssOpen(){
+  if(!slipMay()||!accMay('suppliers'))return toast('You do not have rights to change suppliers','e');
+  ssD=null;
+  openM('<div class="mtitle">Import suppliers from Sage</div><div style="font-size:13px;line-height:1.7;margin-bottom:11px">In Sage, export the supplier list to Excel or CSV and choose that file. Nothing is saved until you have seen what will change.</div>'
+   +'<input type="file" id="ssF" accept=".xlsx,.xls,.csv,.txt"><div id="ssP" style="margin-top:13px"></div><div class="mfoot"><button class="btn" id="ssX">Cancel</button><button class="btn btn-p" id="ssGo" disabled>Import</button></div>',true);
+  document.getElementById('ssX').addEventListener('click',closeM);document.getElementById('ssGo').addEventListener('click',ssGo);
+  document.getElementById('ssP').addEventListener('change',function(e){
+    if(e.target.classList.contains('ssM')){var v=e.target.value,k=e.target.getAttribute('data-k');if(v==='')delete ssD.map[k];else ssD.map[k]=+v;ssD.open=true;ssCalc();ssDraw();}
+    if(e.target.classList.contains('ssA')){ssD.m.L[+e.target.getAttribute('data-i')].act=e.target.value;ssDraw();}});
+  document.getElementById('ssP').addEventListener('click',function(e){
+    var b=e.target.closest('.ssAll');if(!b)return;ssD.m.L.forEach(function(x){if(x.like&&!x.act)x.act=b.getAttribute('data-v');});ssDraw();});
+  document.getElementById('ssF').addEventListener('change',function(){
+    var f=this.files[0];if(!f)return;var P=document.getElementById('ssP');P.innerHTML='<div class="empty">Reading '+esc(f.name)+'\u2026</div>';
+    f.arrayBuffer().then(function(buf){
+      var u=new Uint8Array(buf),wb;
+      if(/\.(csv|txt)$/i.test(f.name)){var t;try{t=new TextDecoder('utf-8',{fatal:true}).decode(u);}catch(e){t=new TextDecoder('windows-1252').decode(u);}
+        wb=XLSX.read(t.replace(/^\ufeff/,''),{type:'string',raw:true});}
+      else wb=XLSX.read(u,{type:'array'});
+      var best=null;wb.SheetNames.forEach(function(n){
+        var x=ssRead(XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:'',raw:false}));if(x&&(!best||Object.keys(x.map).length>Object.keys(best.map).length))best=x;});
+      if(!best){P.innerHTML='<div class="empty">No column headed Supplier Name or Name was found in that file.</div>';return;}
+      ssD=best;ssD.file=f.name;ssCalc();ssDraw();
+    }).catch(function(e){P.innerHTML='<div class="empty">That file could not be read: '+esc(e.message||String(e))+'</div>';});});
+}
+function ssCalc(){ssD.m=ssMatch(ssD.map.name===undefined?[]:ssD.rows.map(function(a){return ssRow(a,ssD.map,ssD.H);}).filter(Boolean));}
+function ssPlan(){
+  var P={add:[],upd:[],same:0,ask:0,skip:0};
+  ssD.m.L.forEach(function(x){
+    var s=x.s||(x.act==='same'?x.like:null);
+    if(s){var b=ssDiff(x.r,s);if(supNorm(x.r.name)!==supNorm(s.name)&&s.sage_name!==x.r.name)b.sage_name=x.r.name;if(Object.keys(b).length)P.upd.push([s,b]);else P.same++;return;}
+    if(x.act==='add')P.add.push(x.r);else if(x.act==='skip')P.skip++;else P.ask++;});
+  return P;}
+function ssDraw(){
+  var P=ssPlan(),m=ssD.m,ask=m.L.map(function(x,i){return [x,i];}).filter(function(x){return x[0].like;}),lab={};SS_F.forEach(function(f){lab[f[0]]=f[1];});
+  lab.postal_addr='Postal address';lab.physical_addr='Physical address';lab.sage_name='Sage name';lab.terms_days='Terms days';lab.vat_reg='VAT registered';
+  var tile=function(l,v,c){return '<div class="kpi '+c+'"><div class="kpi-l">'+l+'</div><div class="kpi-v">'+v+'</div></div>';};
+  document.getElementById('ssP').innerHTML='<div class="kpis">'+tile('In the file',m.L.length,'cn')+tile('New',P.add.length,'cg')+tile('To update',P.upd.length,'cb')+tile('Already the same',P.same,'cn')+tile('You must choose',P.ask,P.ask?'cr':'cg')+'</div>'
+   +'<details'+(ssD.open?' open':'')+' style="margin:0 0 12px;font-size:12px"><summary style="cursor:pointer;font-weight:600">Columns found: '+Object.keys(ssD.map).length+'. Check or change them</summary><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:7px 14px;margin-top:9px">'
+   +SS_F.map(function(f){return '<label>'+f[1]+'<select class="ssM" data-k="'+f[0]+'" style="width:100%;padding:5px"><option value="">\u2014 not in the file \u2014</option>'+ssD.H.map(function(h,i){return '<option value="'+i+'"'+(ssD.map[f[0]]===i?' selected':'')+'>'+esc(h||'Column '+(i+1))+'</option>';}).join('')+'</select></label>';}).join('')+'</div></details>'
+   +(ask.length?'<div style="background:#fffbeb;border-left:3px solid #C8891A;padding:9px 13px;font-size:12px;margin-bottom:8px"><b>'+ask.length+' look like a supplier you already have.</b> Say whether each is the same one. '
+     +'<button class="btn btn-sm ssAll" data-v="same">Rest are the same</button> <button class="btn btn-sm ssAll" data-v="add">Rest are new</button></div><div class="tw" style="max-height:230px;margin-bottom:12px"><table><thead><tr><th>In Sage</th><th>On the platform</th><th></th></tr></thead><tbody>'
+     +ask.map(function(q){var x=q[0];return '<tr><td style="font-weight:600">'+esc(x.r.name)+'</td><td>'+esc(x.like.name)+'</td><td><select class="ssA" data-i="'+q[1]+'">'+[['','Choose\u2026'],['same','Same supplier, update it'],['add','Different, add it'],['skip','Leave out']].map(function(o){return '<option value="'+o[0]+'"'+(x.act===o[0]?' selected':'')+'>'+o[1]+'</option>';}).join('')+'</select></td></tr>';}).join('')+'</tbody></table></div>':'')
+   +(P.upd.length?'<details style="font-size:12px;margin-bottom:9px"><summary style="cursor:pointer;font-weight:600">What changes on the '+P.upd.length+' being updated</summary><div class="tw" style="max-height:230px;margin-top:7px"><table><thead><tr><th>Supplier</th><th>Changes</th></tr></thead><tbody>'
+     +P.upd.slice(0,200).map(function(x){return '<tr><td style="font-weight:600">'+esc(x[0].name)+'</td><td style="white-space:normal">'+Object.keys(x[1]).map(function(k){var o=x[0][k];return '<div>'+esc(lab[k]||k)+': '+(o===undefined||o===null||o===''?'<span style="color:var(--muted)">empty</span>':esc(o===true?'Yes':o===false?'No':o))+' \u2192 <b>'+esc(x[1][k]===true?'Yes':x[1][k]===false?'No':x[1][k])+'</b></div>';}).join('')+'</td></tr>';}).join('')+'</tbody></table></div></details>':'')
+   +(P.add.length?'<details style="font-size:12px"><summary style="cursor:pointer;font-weight:600">The '+P.add.length+' new ones</summary><div style="max-height:180px;overflow:auto;margin-top:6px;line-height:1.7">'+P.add.map(function(r){return esc(r.name);}).join('<br>')+'</div></details>':'')
+   +(m.dup?'<div style="font-size:11px;color:var(--muted);margin-top:8px">'+m.dup+' repeated name'+(m.dup===1?' was':'s were')+' in the file; the first of each is used.</div>':'')
+   +'<div style="font-size:11px;color:var(--muted);margin-top:8px">Suppliers on the platform that are not in the file stay as they are. Bank details are never read.</div>';
+  var b=document.getElementById('ssGo'),n=P.add.length+P.upd.length;b.disabled=!n||P.ask>0;b.textContent=P.ask?'Choose for '+P.ask+' first':n?'Import '+n:'Nothing to import';
+}
+function ssGo(){
+  var P=ssPlan(),b=document.getElementById('ssGo'),now=new Date().toISOString(),done=0;if(P.ask||!(P.add.length+P.upd.length))return;
+  b.disabled=true;b.textContent='Importing\u2026';
+  var K=['name','active','contact_person','phone','mobile','email','website','vat_no','vat_reg','cipc_reg','terms','terms_days','material_category','postal_addr','physical_addr'];
+  var add=P.add.map(function(r){var o={sage_name:r.name,sage_at:now};K.forEach(function(k){o[k]=r[k]===undefined?(k==='active'?true:k==='terms_days'?0:''):r[k];});return o;}),p=Promise.resolve();
+  for(var i=0;i<add.length;i+=200)(function(c){p=p.then(function(){return dbPost('suppliers',c).then(function(){done+=c.length;});});})(add.slice(i,i+200));
+  P.upd.forEach(function(x){p=p.then(function(){x[1].sage_at=now;return dbPatch('suppliers','id=eq.'+encodeURIComponent(x[0].id),x[1]).then(function(r){if(!r||!r.length)throw new Error(x[0].name+' was not updated');done++;if(done%25===0)b.textContent='Importing '+done+' of '+(P.add.length+P.upd.length);});});});
+  p.then(function(){logAudit('suppliers imported from Sage','supplier',ssD.file||'',P.add.length+' added, '+P.upd.length+' updated');return loadProc();})
+   .then(function(){closeM();go('suppliers');toast(P.add.length+' added, '+P.upd.length+' updated','s');})
+   .catch(function(e){
+     var m=/postal_addr|physical_addr|sage_|mobile/.test(e.message||'')&&/column|schema/i.test(e.message||'')?'Run '+PO_SQL+' in Supabase first':e.message;
+     loadProc().then(function(){if(ssD&&document.getElementById('ssP')){ssCalc();ssDraw();}});toast((done?done+' were saved, then it stopped. ':'')+m,'e');});
+}
+
+/* ══════════════════════════════════════════════════════════════════════
    v123 — CASH SLIPS
    A cash purchase is a purchase line that was bought, delivered, invoiced
    and paid on the same day. It is kept on the procurement ledger as exactly
@@ -24203,7 +24879,7 @@ function rSlipJob(ref){
    +(slipMay()?'<button class="btn btn-sm btn-p slipNew" data-ref="'+esc(normRef(ref))+'">+ Add cash slip</button>':'')+'</div></div>'
    +(L.length?slipTable(L,false):'<div style="padding:14px 16px;font-size:12px;color:var(--muted)">No cash purchases against this number yet.</div>')+'</div>';
 }
-/* the register, on the Buyer Sheet */
+/* the register, on the Procurement */
 var slipF='';
 function rSlipReg(){
   var A=slipLines(),y=String(new Date().getFullYear());
@@ -24487,8 +25163,8 @@ document.addEventListener('change',function(e){if(e.target.id==='slipF'){slipF=e
      up to the limit     one approval releases it: Tian, or Lize for him
      above the limit     Tian or Lize first, then Martin gives the release
 
-   Nothing else reads it yet: a purchase order can still be captured without
-   one. oaReleased(ref) is the question the Procurement tab will ask.
+   v127: an order raised on the platform is numbered only once its request
+   here is released. One captured by hand is still not held.
    ══════════════════════════════════════════════════════════════════════ */
 var OA_LIMIT=100000;                       /* R excl VAT. Above it, Martin */
 var OA_FIRST=['tian'], OA_SECOND=['drawing'], OA_FINAL=['martin'];
@@ -24553,7 +25229,7 @@ function rOrdAppr(){
    +'</tbody></table></div>';
   return h+dFoot('Up to '+R(OA_LIMIT)+' excl VAT, Tian approves and releases, or Lize if he cannot. '
     +'Above that, Tian or Lize approves first and Martin gives the final release. '
-    +'This is a record for now: it does not stop a purchase order from being captured.')+'</div>';
+    +'An order raised above gets its PO number when it is released. One captured by hand is not held.')+'</div>';
 }
 
 /* ── asking ──────────────────────────────────────────────────────────── */
@@ -24609,6 +25285,7 @@ function oaRaise(){
 function oaOpen(id){
   var a=null;oappr.forEach(function(x){if(String(x.id)===String(id))a=x;});
   if(!a)return toast('That request is no longer there','e');
+  var ord=null;porders.forEach(function(p){if(p.req_no&&p.req_no===a.req_no)ord=p;});
   var may=oaMay(a),fin=a.status==='Final',big=a.needs_final===true;
   var act=fin||!big?'Approve and release':'Approve and send to Martin';
   openM('<div class="mtitle">'+esc(a.req_no)+' \u00b7 '+R(num(a.amount))+' excl VAT</div>'
@@ -24617,13 +25294,18 @@ function oaOpen(id){
    +'<br>'+(a.job_ref?esc(a.job_ref):'Not against a job')+(a.bu?' \u00b7 '+esc(a.bu):'')
    +(a.why?'<br><b>Note:</b> '+esc(a.why):'')
    +'<br><span style="font-size:12px;color:var(--muted)">Raised by '+esc(a.raised_by||'')+' '+fd(String(a.raised_at||'').slice(0,10))+'</span></div>'
+   +(ord?'<div class="tw" style="max-height:210px;margin-bottom:12px"><table style="min-width:0;width:100%"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price excl</th><th class="num">Excl VAT</th></tr></thead><tbody>'
+     +poLines(ord).map(function(l){return '<tr><td style="white-space:normal">'+esc((l.c?l.c+' - ':'')+l.t)+'</td><td class="num">'+num(l.q)+'</td><td class="num">'+R2(l.p)+'</td><td class="num">'+R2(poLine(l).excl)+'</td></tr>';}).join('')
+     +'</tbody></table></div><div style="margin-bottom:12px"><button class="btn btn-sm" id="oaPdf">View the order</button></div>':'')
    +'<div style="margin-bottom:12px">'+oaBadge(a)+oaSteps(a).map(function(x){return '<div style="font-size:12px;color:var(--muted);margin-top:4px">'+esc(x)+'</div>';}).join('')
    +(a.first_note?'<div style="font-size:12px;margin-top:4px"><b>First approver:</b> '+esc(a.first_note)+'</div>':'')+'</div>'
    +(may?'<div class="mfr"><label>Note (needed if you decline)</label><textarea id="oaNote" rows="2"></textarea></div>':'')
    +'<div class="mfoot"><button class="btn" id="oaX">'+(may?'Cancel':'Close')+'</button>'
    +(may?'<button class="btn btn-del" id="oaDec">Decline</button><button class="btn btn-p" id="oaOk">'+act+'</button>':'')+'</div>',600);
   document.getElementById('oaX').addEventListener('click',closeM);
+  if(ord)document.getElementById('oaPdf').addEventListener('click',function(){poShowPdf(ord);});
   if(!may)return;
+  var placed=null;
   var decide=function(ok){
     if(!oaMay(a))return toast('This one is not yours to decide','e');
     var note=gv('oaNote').trim(),me=(cUser&&cUser.name)||'',now=new Date().toISOString(),b;
@@ -24638,8 +25320,12 @@ function oaOpen(id){
       logAudit(!ok?'order declined':b.status==='Released'?'order released':'order approved, sent to Martin',
         'order approval',a.req_no,a.supplier+' '+R(num(a.amount))+(note?' \u00b7 '+note:''));
       toast(a.req_no+(!ok?' declined':b.status==='Released'?' released':' approved. Martin gives the final release'),ok?'s':'i');
+      /* released: it gets its number and goes on the job */
+      if(ord&&ok&&b.status==='Released')return poReleased(a.req_no).then(function(p){if(p){placed=p;toast(p.po_no+' placed'+(p.job_ref?' on '+normRef(p.job_ref):''),'s');}})
+        .catch(function(e){throw new Error('Approved, but not placed yet: '+e.message+'. Open the order and press Finish placing');});
     }).catch(function(e){toast(e.message,'e');})
-    .then(loadOrdAppr).then(function(){closeM();go('buyer');});
+    .then(function(){return Promise.all([loadOrdAppr(),loadPO()]);}).then(function(){closeM();go('buyer');
+      if(placed)setTimeout(function(){var l=poLedger(placed)[0];if(l&&!document.getElementById('mov'))budAfterPO(l);},700);});
   };
   document.getElementById('oaOk').addEventListener('click',function(){decide(true);});
   document.getElementById('oaDec').addEventListener('click',function(){decide(false);});
@@ -24663,7 +25349,7 @@ document.addEventListener('click',function(e){
 var apv={items:[],bad:[],at:0,seq:0}, apvLater=null;
 var APV_GROUPS=[
   ['quote','Quotes','Estimator \u203a Approvals'],
-  ['order','Procurement orders','Buyer Sheet \u203a Order approvals'],
+  ['order','Procurement orders','Procurement \u203a Order approvals'],
   ['budget','Over-expenditure','Budget \u203a Over-expenditure approvals'],
   ['nest','Laser nests','Laser Optimizer \u203a Nests'],
   ['adhoc','Ad hoc laser cuts','Laser Optimizer \u203a Nests'],

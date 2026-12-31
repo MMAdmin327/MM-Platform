@@ -38,7 +38,7 @@ var USAGE_OWNER  = ['martin'];
 
 var MODULES = {
   dash:'Dashboard', leads:'New Business', est:'Estimator', orders:'Order Book',
-  buyer:'Buyer Sheet', fin:'Finance', budget:'Budget', projects:'Projects',
+  buyer:'Procurement', fin:'Finance', budget:'Budget', projects:'Projects',
   planner:'Planner', wip:'WIP', lrates:'Labour Rates', drawings:'Drawings',
   laser:'Laser Optimizer', reports:'Reports', wi:'Work Instructions',
   fleet:'Fleet', catalogue:'Catalogue', suppliers:'Suppliers',
