@@ -20036,7 +20036,7 @@ function oEndUser(id,pre){
    +'what to do and by when.</div></div>'
    +'<div class="mfr"><label>May approve orders when Tian cannot</label><select id="euOA">'
      +'<option value="0"'+(u.can_order_approve===true?'':' selected')+'>No</option>'
-     +'<option value="1"'+(u.can_order_approve===true?' selected':'')+'>Yes \u2014 stands in for Tian</option></select></div>'
+     +'<option value="1"'+(u.can_order_approve===true?' selected':'')+'>Yes \u2014 stands in for Tian, up to '+R(OA_LIMIT)+' excl VAT</option></select></div>'
    +'<div class="mfr"><label>Status</label><select id="euA">'
      +'<option value="1"'+(u.active!==false?' selected':'')+'>Active</option>'
      +'<option value="0"'+(u.active===false?' selected':'')+'>Inactive — keep on file, stop assigning</option></select></div>'
@@ -24366,7 +24366,7 @@ function poEdit(id,pre){
     Array.prototype.forEach.call(document.querySelectorAll('.poE'),function(e){var l=L[+e.getAttribute('data-i')];if(l)e.textContent=R2(poLine(l).excl);});
     var t=poTotals(cur());
     g('poTot').innerHTML=(t.disc?'Discount '+R2(t.disc)+'<br>':'')+'Excl VAT <b>'+R2(t.excl)+'</b><br>VAT '+R2(t.vat)+'<br>Total <b style="font-size:14px">'+R2(t.incl)+'</b>';
-    g('poRoute').innerHTML=t.excl>0?(t.excl>OA_LIMIT?'Above '+R(OA_LIMIT)+' excl VAT: Tian approves, or Lize if he cannot, then Martin releases it.':'Up to '+R(OA_LIMIT)+' excl VAT: Tian approves, or Lize if he cannot.')+' It gets its PO number then.':'';};
+    g('poRoute').innerHTML=t.excl>0?(t.excl>OA_LIMIT?'Above '+R(OA_LIMIT)+' excl VAT: Tian must approve it and then Martin releases it.':'Up to '+R(OA_LIMIT)+' excl VAT: Tian approves, or Lize if he cannot.')+' It gets its PO number then.':'';};
   var wait=function(){
     var ref=g('poFor').value==='job'?normRef(gv('poRef')):'',W=ref?poWaiting(ref,p&&p.id).filter(function(l){return !L.some(function(x){return x.pl===l.id;});}):[];
     g('poWait').innerHTML=!W.length?'':'<div style="background:#ebf4ff;border:1px solid #bee3f8;border-radius:8px;padding:10px 13px;margin-bottom:12px;font-size:12px"><b>'+W.length+' line'+(W.length===1?' is':'s are')+' already on '+esc(ref)+' without an order.</b> '
@@ -24477,6 +24477,7 @@ function poIssue(id){
     if(p.status==='Placed')return;
     a=poReq(p);
     if(p.status!=='Approval'||!a||a.status!=='Released')throw new Error('That order has not been released');
+    if(oaBig(a)&&!(a.first_by&&a.final_by))throw new Error('An order above '+R(OA_LIMIT)+' needs both Tian and Martin');
     if(Math.abs(num(a.amount)-num(p.total_excl))>0.01||Math.abs(poTotals(p).excl-num(a.amount))>0.01)throw new Error('The order no longer matches what was approved');
     var give=function(left){
       if(p.po_no)return Promise.resolve();
@@ -25161,7 +25162,7 @@ document.addEventListener('change',function(e){if(e.target.id==='slipF'){slipF=e
    Sheet and decided there.
 
      up to the limit     one approval releases it: Tian, or Lize for him
-     above the limit     Tian or Lize first, then Martin gives the release
+     above the limit     Tian first, then Martin gives the release (v128)
 
    v127: an order raised on the platform is numbered only once its request
    here is released. One captured by hand is still not held.
@@ -25178,9 +25179,11 @@ function oaIsSecond(){
 function oaIsFinal(){return OA_FINAL.indexOf(oaLogin())>=0;}
 function oaMayAny(){return !!cUser&&(oaIsFirst()||oaIsSecond()||oaIsFinal());}
 /* may this person take the step the request is standing on? */
+function oaBig(a){return a.needs_final===true||num(a.amount)>OA_LIMIT;}
 function oaMay(a){
   if(!a)return false;
-  if(a.status==='Pending')return oaIsFirst()||oaIsSecond();
+  /* above the limit Lize cannot stand in: it is Tian, then Martin */
+  if(a.status==='Pending')return oaIsFirst()||(!oaBig(a)&&oaIsSecond());
   if(a.status==='Final')return oaIsFinal();
   return false;
 }
@@ -25228,7 +25231,7 @@ function rOrdAppr(){
       +'<td><button class="btn btn-sm'+(oaMay(a)?' btn-p':'')+' oaOpen" data-id="'+esc(a.id)+'">'+(oaMay(a)?'Review':'Open')+'</button></td></tr>';}).join('')
    +'</tbody></table></div>';
   return h+dFoot('Up to '+R(OA_LIMIT)+' excl VAT, Tian approves and releases, or Lize if he cannot. '
-    +'Above that, Tian or Lize approves first and Martin gives the final release. '
+    +'Above that, both Tian and Martin must approve: Tian first, then Martin releases. '
     +'An order raised above gets its PO number when it is released. One captured by hand is not held.')+'</div>';
 }
 
@@ -25248,7 +25251,7 @@ function oaRaise(){
   var g=function(i){return document.getElementById(i);};
   var route=function(){var v=gvn('oaAmt');
     g('oaRoute').innerHTML=!(v>0)?'':v>OA_LIMIT
-      ?'<b>Above '+R(OA_LIMIT)+':</b> Tian approves, or Lize if he cannot, then Martin gives the final release.'
+      ?'<b>Above '+R(OA_LIMIT)+':</b> Tian must approve it, then Martin gives the final release.'
       :'<b>Up to '+R(OA_LIMIT)+':</b> Tian approves and releases, or Lize if he cannot.';};
   g('oaAmt').addEventListener('input',route);
   g('oaNo').addEventListener('click',closeM);
@@ -25286,7 +25289,7 @@ function oaOpen(id){
   var a=null;oappr.forEach(function(x){if(String(x.id)===String(id))a=x;});
   if(!a)return toast('That request is no longer there','e');
   var ord=null;porders.forEach(function(p){if(p.req_no&&p.req_no===a.req_no)ord=p;});
-  var may=oaMay(a),fin=a.status==='Final',big=a.needs_final===true;
+  var may=oaMay(a),fin=a.status==='Final',big=oaBig(a);
   var act=fin||!big?'Approve and release':'Approve and send to Martin';
   openM('<div class="mtitle">'+esc(a.req_no)+' \u00b7 '+R(num(a.amount))+' excl VAT</div>'
    +'<div style="font-size:13px;line-height:1.75;color:#4a5568;margin-bottom:12px">'
@@ -25411,7 +25414,7 @@ function apvOrders(){
       return {g:'order',id:String(a.id),own:own,ref:a.req_no,
         what:[a.supplier,a.job_ref,a.bu].filter(Boolean).join(' \u00b7 '),
         amt:R(num(a.amount))+' excl VAT',at:fin?a.first_at:a.raised_at,
-        note:(fin?'Final release. Approved by '+(a.first_by||''):a.needs_final?'First approval, then Martin releases':'Approve and release')
+        note:(fin?'Final release. Approved by '+(a.first_by||''):oaBig(a)?'First approval, then Martin releases':'Approve and release')
           +(own?'':' \u00b7 waiting on Tian')};});});
 }
 function apvBudget(){
