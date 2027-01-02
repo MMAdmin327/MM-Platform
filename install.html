@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Install MM Platform</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#2b99d4">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="MM Platform">
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#2b99d4;color:#2f3032;font:17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:grid;place-items:center;padding:20px}
+main{background:#fff;border-radius:20px;padding:28px 22px;width:100%;max-width:430px;text-align:center}
+img{width:96px;height:96px;border-radius:22px;border:1px solid #d9dce0}h1{font-size:27px;line-height:1.15;margin:14px 0 4px}p{margin:0 0 16px}
+button,a.b{display:block;width:100%;min-height:54px;border:0;border-radius:12px;background:#1b6f9f;color:#fff;font:700 18px/54px inherit;font-family:inherit;text-decoration:none;cursor:pointer;margin-bottom:12px;padding:0}
+a.q,button.q{background:#fff;color:#2f3032;border:1px solid #c9ced4}section{text-align:left;border-top:1px solid #d9dce0;padding-top:16px;margin-top:6px}h2{font-size:19px;margin:0 0 8px}ol{margin:0 0 14px;padding-left:22px}li{margin-bottom:8px}
+svg{width:22px;height:22px;vertical-align:-5px;fill:none;stroke:#1b6f9f;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}[hidden]{display:none!important}:focus-visible{outline:3px solid #2f3032;outline-offset:2px}
+</style></head><body><main>
+<img src="icon-192.png" alt="Mine Minerals logo"><h1>MM Platform</h1><p id="msg">Put the app on this device.</p>
+<button id="go" hidden>Install app</button>
+<section id="inapp" hidden><h2>Open this page in your browser first</h2><p>You opened it inside another app, which cannot install anything. Copy the link, then paste it into <b id="br">Chrome</b>.</p><button id="copy">Copy link</button><p id="link" style="overflow-wrap:anywhere;font-size:15px"></p></section>
+<section id="ios" hidden><h2>On your iPhone or iPad</h2><ol><li>Tap <b>Share</b> <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2"/></svg>. If you do not see it, tap the three dots first.</li><li>Scroll down and tap <b>Add to Home Screen</b>.</li><li>Tap <b>Add</b>. The MM icon appears on your home screen.</li></ol></section>
+<section id="and" hidden><h2>On your Android phone</h2><ol><li>Tap the <b>three dots</b> at the top right of Chrome.</li><li>Tap <b>Install app</b> or <b>Add to Home screen</b>.</li><li>Tap <b>Install</b>. The MM icon appears with your apps.</li></ol></section>
+<section id="pc" hidden><h2>On your computer</h2><ol><li>Open this page in <b>Chrome</b> or <b>Edge</b>.</li><li>Click the <b>install icon</b> at the right-hand end of the address bar.</li><li>Click <b>Install</b>.</li></ol></section>
+<a class="b q" href="./">Open without installing</a>
+</main><script>
+(function(){
+var $=function(i){return document.getElementById(i);},u=navigator.userAgent,ask=null;
+var ios=/iPhone|iPad|iPod/.test(u)||(/Mac/.test(u)&&navigator.maxTouchPoints>1),and=/Android/.test(u);
+var inapp=/FBAN|FBAV|Instagram|LinkedInApp|WhatsApp|Teams|; wv\)|GSA\//.test(u);
+var show=function(i,on){$(i).hidden=!on;};
+if(matchMedia('(display-mode:standalone)').matches||navigator.standalone===true){location.replace('./');return;}
+$('br').textContent=ios?'Safari':'Chrome';$('link').textContent=location.href.split('#')[0];
+show('inapp',inapp);show('ios',ios&&!inapp);show('and',and&&!inapp);show('pc',!ios&&!and&&!inapp);
+addEventListener('beforeinstallprompt',function(e){e.preventDefault();ask=e;show('go',true);['and','pc','inapp'].forEach(function(i){show(i,false);});$('msg').textContent='Tap the button to put the app on this device.';});
+$('go').onclick=function(){if(!ask)return;var a=ask;ask=null;a.prompt();a.userChoice.then(function(r){show('go',false);
+  if(r.outcome==='accepted')done();else{show(and?'and':'pc',true);$('msg').textContent='Not installed. You can still do it this way:';}});};
+function done(){$('msg').textContent='Installing. Look for the MM icon on your home screen or with your apps.';['go','and','pc'].forEach(function(i){show(i,false);});}
+addEventListener('appinstalled',done);
+$('copy').onclick=function(){var t=$('link').textContent,ok=function(){$('copy').textContent='Copied';};(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(ok,function(){var r=document.createRange();r.selectNodeContents($('link'));var s=getSelection();s.removeAllRanges();s.addRange(r);try{if(document.execCommand('copy'))ok();}catch(e){}});};
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(function(){});
+})();
+</script></body></html>
