@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex"><meta name="theme-color" content="#2f3032"><title>MM App</title><link rel="manifest" href="mmapp.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="MM App"></head>
+<body style="background:#2f3032;color:#fff;font:18px system-ui,sans-serif;padding:32px"><p id="m">Opening the app…</p>
+<script>
+/* Runs on whatever Platform version is live, so Platform updates reach the app by themselves. */
+fetch('index.html',{cache:'no-cache'}).then(function(r){if(!r.ok)throw 0;return r.text();}).then(function(h){
+  if(h.indexOf('app.js')<0||h.indexOf('</body>')<0)throw 0;
+  var v=(h.match(/(?:app|estimator|activity|qc|review|mmlive|mobile)\.js\?v=\w+/g)||[]).join();
+  h=h.replace(/<script src="(?:mobile|mmlive)\.js[^"]*"><\/script>/g,'').replace(/<link rel="(?:manifest|apple-touch-icon)"[^>]*>/g,'').replace(/<meta name="(?:theme-color|apple-mobile-web-app-[a-z-]+|mobile-web-app-capable)"[^>]*>/g,'').replace(/<title>[^<]*<\/title>/,'<title>MM App</title>')
+   .replace('</head>','<link rel="manifest" href="mmapp.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><meta name="theme-color" content="#2f3032"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="MM App"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&display=swap"></head>');
+  var i=h.lastIndexOf('</body>');
+  h=h.slice(0,i)+'<script>window.MMAPP=1;window.MMVER='+JSON.stringify(v)+'<\/script><script src="mmlive.js?v=1"><\/script><script src="mmapp.js?v=1"><\/script>'+h.slice(i);
+  document.open();document.write(h);document.close();
+}).catch(function(){document.getElementById('m').textContent='The app could not open. Check your internet, then close it and open it again.';});
+</script></body></html>

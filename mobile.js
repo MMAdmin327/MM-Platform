@@ -196,3 +196,5 @@ var hr=document.querySelector('.hdr-right');if(hr)hr.insertBefore(hb,hr.firstChi
 [small,inst].forEach(function(m){if(m.addEventListener)m.addEventListener('change',turn);});
 if(cUser){started=curTab!=='dash'||accReady;turn();}
 })();
+/* photos sent from the MM App, live on the Platform */
+(function(){if(window.MML||window.MMAPP)return;var s=document.createElement('script');s.src='mmlive.js?v=1';document.body.appendChild(s);})();
