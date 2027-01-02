@@ -2162,7 +2162,7 @@ function dashBudgetBody(){
   if(!bud.length)
     return '<div style="padding:24px 18px;text-align:center;color:#8A94A0;font-size:12px;line-height:1.7">'
      +'No budget loaded yet.<br>Run the two budget SQL files and this fills in.</div>';
-  var P=perOf(new Date().toISOString()), BUS=budgetBUs();
+  var P=ommNow(), BUS=budgetBUs();
   var pend=apprPending();
   var h='';
   if(pend.length){
@@ -2259,7 +2259,7 @@ function rBudget(){
      +'The budget is kept by the CEO and the Financial Manager.</div></div>';
   if(budFY===null)budFY=curFY();
   var FY=budFY, MS=fyMonths(FY), BUS=budgetBUs();
-  var nowP=perOf(new Date().toISOString());
+  var nowP=ommNow();
   var edit=canBudgetEdit();
   var yr=fyRec(FY), archived=fyArchived(FY);
 
@@ -2339,7 +2339,7 @@ function rBudget(){
   h+='<div class="card" style="margin-bottom:13px"><div class="card-hd">'
    +'<h3>'+LBL[budLineView]+' budget by business unit, '+FY+'</h3>'
    +'<div class="card-hd-r" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">'
-   +BUD_BANDS.slice().reverse().map(function(b){
+   +(budLineView==='revenue'?OMM_BANDS:BUD_BANDS).slice().reverse().map(function(b){
      return '<span style="font-size:10px;color:var(--muted)"><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:'
       +b.colour+';margin-right:4px"></i>'+b.label+(b.at?' '+b.at+'%+':' under 75%')+'</span>';}).join('')
    +(canBudgetImport()?'<button class="btn btn-sm btn-p" id="budImp">&#8593; Import a year</button>':'')
@@ -2372,6 +2372,7 @@ function rBudget(){
        +(!noUse(b,p)&&st.budget>0
          ?'<span style="display:block;font-size:10px;color:'+st.band.colour+'">'+budDot(st,true)+' '+Math.round(st.pct)+'%</span>'
          :'')
+       +(budLineView==='revenue'&&p<=ommNow()&&ommState(b,p).value+(p===ommNow()?1:0)>0?'<span style="display:block;font-size:10px">'+ommFlag(ommState(b,p))+'</span>':'')
        +'</td>';
     });
     var yb=budYear(b,FY,budLineView);
@@ -2385,6 +2386,7 @@ function rBudget(){
    +'</tbody></table></div></div>';
 
   /* ── this month, unit by unit ── */
+  if(fyOf(ommNow())===FY)h+=rOmm();
   h+=rBudgetMonth(FY,nowP,BUS);
 
   /* ── approvals ── */
@@ -24830,6 +24832,71 @@ function ssGo(){
      var m=/postal_addr|physical_addr|sage_|mobile/.test(e.message||'')&&/column|schema/i.test(e.message||'')?'Run '+PO_SQL+' in Supabase first':e.message;
      loadProc().then(function(){if(ssD&&document.getElementById('ssP')){ssCalc();ssDraw();}});toast((done?done+' were saved, then it stopped. ':'')+m,'e');});
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+   v130 — OPEN MM NUMBERS AGAINST THE MONTH
+   The selling value of every Open and In progress MM number, taken off the
+   revenue budget of its own business unit in the month we are in. Revenue is
+   a target to fill, so its colours run the other way from a cost: green is
+   covered, red is still to find.
+   ══════════════════════════════════════════════════════════════════════ */
+var OMM_BANDS=[{at:95,label:'Covered',colour:'#2F7A4F'},{at:85,label:'Nearly there',colour:'#16293B'},{at:75,label:'Short',colour:'#B45309'},{at:0,label:'Far short',colour:'#C0392B'}];
+var ommOpen={};
+function ommLive(o){return !o.invoiced&&(o.status==='Open'||o.status==='In progress');}
+function ommNow(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
+/* the one month a finished job belongs to: when it was delivered, or marked
+   complete, or failing both when it was invoiced. Invoicing it later does not
+   move it, so a month that was covered stays covered. */
+function ommDone(o){
+  if(o.status==='Cancelled'||!(o.invoiced||o.status==='Completed'))return '';
+  var D=jobDates(o.ref),d=(D.delivered&&!D.softDelivered?D.delivered:'');
+  if(!d&&o.completed_at){var t=new Date(o.completed_at);if(!isNaN(t))d=t.getFullYear()+'-'+String(t.getMonth()+1).padStart(2,'0');}
+  return perOf(d||D.invoice||'');}
+/* open work sits in the month we are in and moves on with it; finished work
+   stays in its own month */
+function ommIndex(P){
+  var m=mx(),all=m.omm||(m.omm={}),now=ommNow();if(all[P+now])return all[P+now];var X={};
+  orders.forEach(function(o){
+    var live=ommLive(o),fin=!live&&ommDone(o)===P;
+    if(!fin&&!(live&&P===now))return;
+    var k=normBU(o.bu),x=X[k]||(X[k]={bu:String(o.bu||'').trim()||'No business unit',open:0,prog:0,fin:0,L:[],zero:0});
+    var v=num(o.order_val);x[fin?'fin':o.status==='Open'?'open':'prog']+=v;x.L.push(o);if(!(v>0))x.zero++;});
+  return all[P+now]=X;}
+function ommState(bu,P){
+  var x=ommIndex(P)[normBU(bu)]||{bu:bu,open:0,prog:0,fin:0,L:[],zero:0},b=budFor(bu,P,'revenue'),v=x.open+x.prog+x.fin,pct=b>0?v/b*100:null,band=null;
+  if(pct!==null)OMM_BANDS.some(function(z){if(pct>=z.at){band=z;return true;}});
+  return {x:x,budget:b,value:v,left:b-v,pct:pct,band:band};}
+function ommFlag(s){
+  if(!s.band)return s.value>0?'<b style="color:#C0392B">\u25cf no revenue budget</b>':'\u2014';
+  return '<span style="color:'+s.band.colour+';font-weight:700;white-space:nowrap">\u25cf '+s.band.label+' \u00b7 '+Math.round(s.pct)+'%</span>';}
+function ommRows(P){
+  var seen={},U=[];budgetBUs().forEach(function(b){if(!isCorp(b)&&!seen[normBU(b)]){seen[normBU(b)]=1;U.push(b);}});
+  Object.keys(ommIndex(P)).forEach(function(k){if(!seen[k]){seen[k]=1;U.push(ommIndex(P)[k].bu);}});
+  return U.map(function(b){return {bu:b,s:ommState(b,P)};}).filter(function(r){return r.s.budget>0||r.s.x.L.length;});}
+function rOmm(){
+  var P=ommNow(),T={b:0,o:0,p:0,f:0,n:0,z:0},rows=ommRows(P),hold=orders.filter(function(o){return !o.invoiced&&o.status==='On hold';}),
+    lost=orders.filter(function(o){return o.status==='Completed'&&!o.invoiced&&!ommDone(o);}),sum=function(L){return R(L.reduce(function(a,o){return a+num(o.order_val);},0));};
+  var body=rows.map(function(r){
+    var s=r.s,x=s.x;T.b+=s.budget;T.o+=x.open;T.p+=x.prog;T.f+=x.fin;T.n+=x.L.length;T.z+=x.zero;
+    var h='<tr><td style="font-weight:600">'+(x.L.length?'<button class="btn-g ommT" data-k="'+esc(normBU(r.bu))+'" style="padding:0;font-weight:600;font-size:13px;font-family:inherit;color:var(--navy)">'+(ommOpen[normBU(r.bu)]?'\u25be':'\u25b8')+' '+esc(r.bu)+'</button>':esc(r.bu))+'</td>'
+     +'<td class="num">'+(s.budget>0?R(s.budget):'\u2014')+'</td><td class="num">'+x.L.length+(x.zero?'<span style="display:block;font-size:10px;color:#B45309">'+x.zero+' without a value</span>':'')+'</td>'
+     +'<td class="num">'+R(x.open)+'</td><td class="num">'+R(x.prog)+'</td><td class="num">'+R(x.fin)+'</td><td class="num" style="font-weight:700">'+R(s.value)+'</td>'
+     +'<td class="num" style="font-weight:700">'+(s.budget>0?(s.left>=0?R(s.left)+'<span style="display:block;font-size:10px;font-weight:400;color:var(--muted)">still to find</span>':R(-s.left)+'<span style="display:block;font-size:10px;font-weight:400;color:#2F7A4F">above the month</span>'):'\u2014')+'</td>'
+     +'<td style="min-width:150px">'+(s.band?'<div style="height:7px;background:#edf2f7;border-radius:4px;overflow:hidden;margin-bottom:3px"><div style="height:100%;width:'+Math.min(100,s.pct)+'%;background:'+s.band.colour+'"></div></div>':'')+'<span style="font-size:11px">'+ommFlag(s)+'</span></td></tr>';
+    if(ommOpen[normBU(r.bu)])h+=x.L.slice().sort(function(a,b){return num(b.order_val)-num(a.order_val);}).map(function(o){
+      var V=num(o.order_val)>0?R(num(o.order_val)):'\u2014',st=!ommLive(o)?2:o.status==='Open'?0:1;
+      return '<tr style="background:#F8FAFC;font-size:12px"><td style="padding-left:30px"><button class="btn-g" data-action="openJobFile" data-from="budget" data-ref="'+esc(o.ref)+'" style="font-family:monospace;font-size:12px;font-weight:600;color:var(--navy);padding:0">'+esc(o.ref)+'</button></td><td colspan="2" style="white-space:normal">'+esc(o.client||'')+' \u00b7 '+esc(o.type||'')+'</td>'
+       +'<td class="num">'+(st===0?V:'')+'</td><td class="num">'+(st===1?V:'')+'</td><td class="num">'+(st===2?V:'')+'</td><td class="num">'+(num(o.order_val)>0?R(num(o.order_val)):'<b style="color:#B45309">no value</b>')+'</td><td colspan="2" style="color:var(--muted)">received '+fd(o.received)+(o.due?' \u00b7 due '+fd(o.due):'')+'</td></tr>';}).join('');
+    return h;}).join('');
+  var v=T.o+T.p+T.f;
+  return '<div class="card" id="ommCard" style="margin-bottom:13px"><div class="card-hd"><h3>Open MM numbers against '+fdMon(P)+'</h3><div class="card-hd-r" style="font-size:11px;color:var(--muted)">Order value, excl VAT, off the revenue budget of each unit</div></div>'
+   +'<div class="tw" style="max-height:none"><table><thead><tr><th>Business unit</th><th class="num">'+fdMon(P).split(' ')[0]+' revenue budget</th><th class="num">MM numbers</th><th class="num">Open</th><th class="num">In progress</th><th class="num">Finished this month</th><th class="num">Total MM value</th><th class="num">Left of the budget</th><th>Flag</th></tr></thead><tbody>'+body
+   +'<tr style="background:#f7fafc;font-weight:700"><td>Total</td><td class="num">'+R(T.b)+'</td><td class="num">'+T.n+'</td><td class="num">'+R(T.o)+'</td><td class="num">'+R(T.p)+'</td><td class="num">'+R(T.f)+'</td><td class="num">'+R(v)+'</td><td class="num">'+(T.b>=v?R(T.b-v):R(v-T.b)+'<span style="display:block;font-size:10px;font-weight:400;color:#2F7A4F">above the month</span>')+'</td><td></td></tr></tbody></table></div>'
+   +dFoot('Open work counts in full in the month we are in and moves on to the next month while it is open. A job finished this month stays in this month. Click a unit to see its MM numbers. '
+     +(T.z?'<b>'+T.z+' MM number'+(T.z===1?' has':'s have')+' no value</b>, so '+(T.z===1?'it takes':'they take')+' nothing off the budget until one is captured. ':'')
+     +(hold.length?hold.length+' on hold, '+sum(hold)+', not counted. ':'')
+     +(lost.length?'<b>'+lost.length+' completed without a delivery date</b>, '+sum(lost)+', so not placed in any month: '+esc(lost.slice(0,8).map(function(o){return o.ref;}).join(', '))+(lost.length>8?' and others':'')+'.':''))+'</div>';}
+document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('.ommT');if(!b)return;var k=b.getAttribute('data-k');ommOpen[k]=!ommOpen[k];var c=document.getElementById('ommCard');if(c)c.outerHTML=rOmm();});
 
 /* ══════════════════════════════════════════════════════════════════════
    v123 — CASH SLIPS
