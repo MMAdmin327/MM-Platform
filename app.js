@@ -2275,13 +2275,15 @@ function rBudget(){
       +(fyArchived(y)?' <span style="opacity:.7">archived</span>':'')+'</button>';}).join('')
    +'</div>'
    +'<div style="display:flex;gap:4px;margin-left:8px">'
-   +[['material','Material'],['labour','Labour'],['revenue','Revenue'],['opex','Corporate & operating costs']].map(function(x){
+   +[['material','Material'],['labour','Labour'],['revenue','Revenue'],['opex','Corporate & operating costs'],['review','Review Pack']].map(function(x){
      return '<button class="btn btn-sm bline'+(budLineView===x[0]?' btn-p':'')+'" data-line="'+x[0]+'">'+x[1]+'</button>';}).join('')
    +'</div>'
    +(archived?'<span class="badge b-done" style="margin-left:auto">'+FY+' is archived — read only</span>'
-            :(edit?'<span style="margin-left:auto;font-size:11px;color:var(--muted)">Click a figure and type over it · Enter saves, Tab moves on · Shift-click for the whole month</span>'
+            :(budLineView==='review'?'':edit?'<span style="margin-left:auto;font-size:11px;color:var(--muted)">Click a figure and type over it · Enter saves, Tab moves on · Shift-click for the whole month</span>'
                   :'<span style="margin-left:auto;font-size:11px;color:var(--muted)">You can import a year and take one out to Excel · changing a single figure is the CEO and the Financial Manager</span>'))
    +'</div>';
+
+  if(budLineView==='review')return h+(window.RP?RP.page():'<div class="card"><div class="empty">review.js has not been uploaded yet.</div></div>');
 
   if(!bud.length)
     return h+'<div class="card"><div style="padding:30px 20px;text-align:center;color:var(--muted);font-size:13px;line-height:1.8">'
@@ -8121,6 +8123,8 @@ function oSPOForm(d,fromPDF){
 
   document.getElementById('cancelSPO').addEventListener('click',closeM);
   document.getElementById('saveSPO').addEventListener('click',function(){
+    var tw=plTwice(gv('mSj'),{po_no:gv('mSr')});if(tw)return toast(tw.say,'e');
+    if(plines.some(function(l){return l.po_no&&normRef(l.po_no)===normRef(gv('mSr'));}))return toast(gv('mSr')+' is already on a job\u2019s procurement lines. Adding it here would count it twice','e');
     dbPost('supplier_pos',{spref:gv('mSr'),job_ref:gv('mSj'),bu:gv('mSb'),supplier:gv('mSs'),description:gv('mSd'),amount:gvn('mSa'),ordered:fmtD(gv('mSdt')),received:false})
     .then(function(){closeM();return loadAll();}).then(function(){go('buyer');toast('PO saved','s');}).catch(function(e){toast(e.message,'e');});
   });
@@ -21910,13 +21914,35 @@ function catPicker(cb){
 }
 
 /* ---------- PROCUREMENT LEDGER ---------- */
+/* orders on this job that are not placed yet, so nobody types them in */
+function poWaitStrip(ref){
+  var L=porders.filter(function(p){return sameRef(p.job_ref,ref)&&p.status==='Approval';});
+  if(!L.length)return '';
+  return '<div style="background:#ebf4ff;border-bottom:1px solid #bee3f8;padding:9px 15px;font-size:12px"><b>'+L.length+' order'+(L.length===1?' is':'s are')+' waiting for approval.</b> The lines appear below once it is placed. '
+    +L.map(function(p){return '<button class="btn-g poOpen" data-id="'+esc(p.id)+'" style="color:var(--navy);font-weight:600;text-decoration:underline;padding:0 5px">'+esc(p.supplier)+' '+R(num(p.total_excl))+'</button>';}).join('')+'</div>';
+}
+/* the same buying written down twice. Returns what it clashes with: hard
+   where the purchase order itself is already here, otherwise a question */
+function plTwice(job,b,self){
+  var d=poDigits(b.po_no),no=normRef(b.po_no),hit=null;
+  if(no)porders.forEach(function(p){if(p.status==='Placed'&&(normRef(p.po_no)===no||(d&&poDigits(p.po_no)===d)))hit=p;});
+  if(hit)return {hard:true,say:hit.po_no+' was placed in Procurement'+(hit.job_ref?' on '+normRef(hit.job_ref):'')+'. Its lines are already on the job, so it must not be added by hand'};
+  var desc=String(b.descr||'').trim().toLowerCase(),code=normRef(b.mm_code),same=null;
+  jobLines(job).forEach(function(l){
+    if(String(l.id)===String(self||'')||!l.po_no||isCash(l))return;
+    if(num(l.qty)!==num(b.qty)||supNorm(l.supplier)!==supNorm(b.supplier))return;
+    if((code&&normRef(l.mm_code)===code)||(desc&&String(l.descr||'').trim().toLowerCase()===desc))same=l;});
+  return same?{hard:false,say:(b.descr||b.mm_code)+', '+num(b.qty)+' from '+b.supplier+', is already on '+normRef(job)+' under '+same.po_no}:null;
+}
 function rLedgerPane(){
   var L=jobLines(curJob),D=jobDocs(curJob);
   var tot=L.reduce(function(a,l){return a+lineTotal(l);},0);
   var h='<div class="card"><div class="card-hd"><h3>Procurement lines</h3>'
-   +'<div class="card-hd-r"><span style="font-size:11px;color:var(--muted)">Captured by hand — independent of the costing sheet</span>'
+   +'<div class="card-hd-r"><span style="font-size:11px;color:var(--muted)">Orders placed in Procurement appear here by themselves</span>'
    +'<button class="btn btn-sm" id="plXl">Excel</button>'
-   +'<button class="btn btn-p btn-sm" id="plAdd">+ Add line</button></div></div>'
+   +'<button class="btn btn-sm" id="plAdd" title="Only for something that was not ordered in Procurement">+ Add line by hand</button>'
+   +(poMay()&&!poMissing?'<button class="btn btn-p btn-sm poNewFor" data-ref="'+esc(normRef(curJob))+'">+ New purchase order</button>':'')+'</div></div>'
+   +poWaitStrip(curJob)
    +'<div class="tw"><table style="min-width:1420px"><thead><tr>'
    +'<th>#</th><th>Material Code</th><th>Description</th><th class="num">Qty</th><th>Supplier</th>'
    +'<th>Quote Ref</th><th class="num">Unit Price</th><th class="num">Line Total</th>'
@@ -21933,20 +21959,20 @@ function rLedgerPane(){
      +'<td>'+esc(l.descr)+'</td><td class="num">'+(+l.qty||0)+'</td>'
      +'<td>'+esc(l.supplier)+'</td><td class="mono">'+esc(l.quote_ref)+'</td>'
      +'<td class="num">'+R2(l.unit_price)+'</td><td class="num" style="font-weight:600">'+R2(lineTotal(l))+'</td>'
-     +'<td class="mono">'+(l.po_no?esc(l.po_no):isCash(l)?'<span class="badge b-done">cash slip</span>':'<span style="color:#cbd5e0">to capture</span>')+'</td>'
+     +'<td class="mono">'+(l.po_id?'<button class="btn-g poOpen" data-id="'+esc(l.po_id)+'" style="font-family:monospace;font-weight:600;color:var(--navy);padding:0">'+esc(l.po_no)+'</button><span style="display:block;font-size:10px;color:#2F7A4F">from Procurement</span>':l.po_no?esc(l.po_no):isCash(l)?'<span class="badge b-done">cash slip</span>':'<span style="color:#cbd5e0">to capture</span>')+'</td>'
      +'<td class="mono">'+fd(l.po_date)+'</td>'
      +'<td class="mono"'+(late?' style="color:#c53030;font-weight:600"':'')+'>'+fd(l.eta)+'</td>'
      +'<td class="mono">'+fd(l.actual_delivery)+'</td>'
      +'<td class="ctr"><span class="badge '+(nd?'b-done':'b-lost')+'">'+nd+'</span></td>'
      +'<td>'+pipe7(st,late)+'</td><td>'+plBadge(stt)+'</td></tr>';
   });
-  if(!L.length)h+='<tr><td colspan="15" class="empty">No procurement lines yet — use + Add line</td></tr>';
+  if(!L.length)h+='<tr><td colspan="15" class="empty">Nothing ordered yet. Place an order and its lines appear here</td></tr>';
   else h+='<tr style="background:#fafbfc;font-weight:600"><td colspan="7" class="num" style="border-top:2px solid var(--border)">Committed on this job &rarr;</td>'
    +'<td class="num" style="border-top:2px solid var(--border)">'+R2(tot)+'</td><td colspan="7" style="border-top:2px solid var(--border)"></td></tr>';
   h+='</tbody></table></div>'
    +'<div class="hint" style="font-size:11px;color:var(--muted);padding:9px 16px;background:#fcfcfd;border-top:1px solid var(--border);line-height:1.5">'
    +'<b>Stage bar:</b> Quote · IR · PO · Cert · Delivery · Invoice · Payment. Click the <b>material code</b> (or anywhere on the line) to open the capture drawer and scan documents against each stage. '
-   +'One order covering several codes only needs capturing once &mdash; use <b>Duplicate</b> in the drawer and change the code, the quantity and the price.</div></div>';
+   +'Lines <b>from Procurement</b> follow their purchase order: delivery, invoice, payment and documents are captured here, and the order itself is changed in Procurement. One order covering several codes only needs capturing once &mdash; use <b>Duplicate</b> in the drawer and change the code, the quantity and the price.</div></div>';
   return h;
 }
 function ledgerBind(){
@@ -21961,7 +21987,7 @@ function ledgerBind(){
           if(r&&r[0])oPLine(r[0].id);else go('job');});});
     });});
   Array.prototype.forEach.call(document.querySelectorAll('.plRow'),function(tr){
-    tr.addEventListener('click',function(){oPLine(tr.getAttribute('data-id'));});});
+    tr.addEventListener('click',function(e){if(e.target.closest('.poOpen'))return;oPLine(tr.getAttribute('data-id'));});});
   var x=document.getElementById('plXl');
   if(x)x.addEventListener('click',function(){
     xlx(jobLines(curJob).map(function(l){return {a:l.seq,b:l.mm_code,c:l.descr,d:l.qty,e:l.supplier,
@@ -21998,6 +22024,7 @@ function oPLine(id){
      +(ro?'readonly ':'')+'value="'+esc(v)+'"></div>';};
 
   var h='';
+  if(l.po_id)h+='<div style="background:#F2F8F4;border-left:3px solid #2F7A4F;border-radius:0 7px 7px 0;padding:9px 13px;font-size:12px;color:#2F5D43;margin-bottom:10px">This line comes from <b>'+esc(l.po_no)+'</b>, placed in Procurement. What was ordered, the price and the PO number follow that order. Capture delivery, certificates, invoice and payment here.</div>';
   h+=stg(2,'Item &amp; quote',(l.quote_ref||'no ref')+' · '+(l.supplier||'no supplier'),
      '<div class="f2">'+f('Material code','pCode',l.mm_code)+f('Cost element','pEl',l.cost_element)+'</div>'
     +'<div class="mfr"><label>Description</label><input id="pDesc" value="'+esc(l.descr)+'"></div>'
@@ -22068,6 +22095,10 @@ function oPLine(id){
       if(e.target.closest('.docAct'))return;
       var b=hd.parentNode.querySelector('.pstgb');
       b.style.display=b.style.display==='none'?'block':'none';});});
+  if(l.po_id){
+    ['pCode','pDesc','pSup','pUom','pQty','pUp','pPo','pPod','pOv'].forEach(function(i){var e=document.getElementById(i);if(e){e.readOnly=true;e.style.background='#F4F6F9';}});
+    ['pDel','pDup','pUseLast'].forEach(function(i){var e=document.getElementById(i);if(e)e.style.display='none';});
+  }
   bindDocs(l);
   document.getElementById('pCan').addEventListener('click',closeM);
   document.getElementById('pDel').addEventListener('click',function(){
@@ -22138,6 +22169,8 @@ function oPLine(id){
     }
     if(newEta&&!l.eta_original)b.eta_original=newEta;
     else if(newEta&&l.eta_original&&newEta!==l.eta)b.eta_moves=(+l.eta_moves||0)+1;
+    /* a read-only box is no lock: these never leave here for a placed order */
+    if(l.po_id)['mm_code','descr','supplier','uom','qty','unit_price','po_no','po_date'].forEach(function(k){delete b[k];});
     b.status=plStatus(Object.assign({},l,b));
     return b;
   };
@@ -22147,7 +22180,11 @@ function oPLine(id){
     return dbPatch('procurement_lines','id=eq.'+l.id,lastBody);
   };
   document.getElementById('pSav').addEventListener('click',function(){
-    var hadPO=!!l.po_no;
+    var hadPO=!!l.po_no,F=readForm(),tw=l.po_id||(hadPO&&normRef(l.po_no)===normRef(F.po_no))?null:plTwice(l.job_ref,F,l.id);
+    if(tw&&tw.hard)return toast(tw.say,'e');
+    if(tw)return cfm('Is this the same order?',esc(tw.say)+'. Saving this as well counts the cost twice.',function(){savePl(hadPO);},'Save it anyway');
+    savePl(hadPO);});
+  var savePl=function(hadPO){
     saveLine()
       .then(function(){closeM();return loadProc();})
       .then(function(){
@@ -22159,7 +22196,7 @@ function oPLine(id){
           setTimeout(function(){budAfterPO(after);},450);
       })
       .catch(function(e){toast(e.message,'e');});
-  });
+  };
   document.getElementById('pDup').addEventListener('click',function(){
     saveLine()
       .then(function(){return loadProc();})
@@ -24331,7 +24368,7 @@ function poEdit(id,pre){
   var L=poLines(src).map(function(l){var o={};Object.keys(l).forEach(function(k){o[k]=l[k];});if(isNew)delete o.pl;return o;});
   var blank=function(){return {c:'',t:'',n:'',q:1,u:'',p:0,d:0,v:15};};
   if(!L.length)L.push(blank());
-  var g=function(i){return document.getElementById(i);},busy=false;
+  var g=function(i){return document.getElementById(i);},busy=false,force=false;
   var where=src.job_ref?'job':src.bu?src.bu:'job';
   var f=function(l,i,v,x){return '<div class="mfr"><label>'+l+'</label><input id="'+i+'" value="'+esc(v===undefined||v===null?'':v)+'" '+(x||'')+'></div>';};
   openM('<div class="mtitle">'+(isNew?'New purchase order':'Purchase order, '+(poState(p)==='Declined'?'declined':'draft'))+'</div>'
@@ -24448,6 +24485,8 @@ function poEdit(id,pre){
     if(!poStart())return toast('The next PO number must be set first, on the Procurement page','e');
     if(oaMissing)return toast('Run MM_Platform_v140_order_approvals.sql in Supabase first','e');
     if(!(b.total_excl>0))return toast('The order comes to nothing','e');
+    var tw=null;if(b.job_ref&&!force)b.lines.forEach(function(l){if(!tw&&!l.pl)tw=plTwice(b.job_ref,{mm_code:l.c,descr:l.t,qty:l.q,supplier:b.supplier},'');});
+    if(tw)return cfm('Order it again?',esc(tw.say)+'. Send this only if more of it is really needed.',function(){force=true;document.getElementById('poSend').click();},'Yes, order it again');
     busy=true;
     save(b).then(function(q){return poAsk(q);}).then(function(req){
       return Promise.all([loadPO(),loadOrdAppr()]).then(function(){
@@ -25533,7 +25572,10 @@ function apvRefresh(){
   if(may.qc)add('quality',apvQC);
   return Promise.all(jobs).then(function(r){
     if(seq!==apv.seq||who!==apvUser())return;      /* a newer look, or a new user */
-    apv.items=[].concat.apply([],r).sort(function(a,b){
+    /* v131: only what is this person's own to approve. The one exception is
+       an Estimator quote, where Tian and Eben stand in for each other. Every
+       other stand-in right still works in its own module; it is not listed. */
+    apv.items=[].concat.apply([],r).filter(function(x){return x.own||(x.g==='quote'&&apvUser()!=='martin');}).sort(function(a,b){
       return String(a.at||'9').localeCompare(String(b.at||'9'));});
     apv.bad=bad;apv.at=Date.now();
     apvPaint();
@@ -25556,10 +25598,8 @@ function apvPaint(){
   if(!show)return;
   var own=apv.items.filter(function(x){return x.own;}).length,sub=apv.items.length-own;
   b.classList.toggle('on',own>0);
-  b.innerHTML='Approvals'+(own?'<span class="apv-n">'+own+'</span>'
-    :sub?'<span class="apv-n apv-s">'+sub+'</span>':'');
-  b.title=own?own+' waiting for you'+(sub?', and '+sub+' you can stand in for':'')
-    :sub?'Nothing in your name. '+sub+' you can stand in for':'Nothing is waiting for you';
+  b.innerHTML='Approvals'+(own?'<span class="apv-n">'+own+'</span>':'');
+  b.title=(own?own+' waiting for you':'Nothing is waiting for you')+(sub?'. '+sub+' Estimator quote'+(sub===1?'':'s')+' you can stand in on':'');
 }
 
 /* ── the sheet ───────────────────────────────────────────────────────── */
@@ -25591,7 +25631,7 @@ function apvDraw(){
     +'. There may be approvals there that are not listed.</div>';
   h+=own.length?apvRows(own)
     :'<div class="empty" style="padding:22px">'+(apv.at?'Nothing is waiting for you.':'Checking\u2026')+'</div>';
-  if(sub.length)h+='<div class="apv-sub">You can also stand in on these</div>'+apvRows(sub);
+  if(sub.length)h+='<div class="apv-sub">Estimator quotes waiting on somebody else, where you can stand in</div>'+apvRows(sub);
   el.innerHTML=h;
 }
 function apvOpen(){
