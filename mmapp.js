@@ -195,7 +195,7 @@ window.go = function () { _go.apply(this, arguments); if (cUser && accReady) beg
 window.toast = function (m, t) { if (t === 'e') lastErr = String(m); _toast.apply(this, arguments); if (app && !app.state.working && !document.body.classList.contains('dFull')) app.setState({ toast: String(m) }); };
 let fetchingA = false; window.apvPaint = function () { _paint.apply(this, arguments); if (!app || !cUser) return; const stale = apv.items.some((x) => { if (x.g !== 'order') return false; const a = oappr.find((y) => String(y.id) === x.id); return !a || !oaMay(a); }); if (stale && !fetchingA && !app.state.working) { fetchingA = true; Promise.all([loadOrdAppr(), loadPO()]).then(() => { fetchingA = false; quiet(); }, () => { fetchingA = false; }); } else if (!app.state.working) quiet(); };
 /* Follow the Platform. When a new version goes live, offer it, so the app never runs on old rules. */
-const verOf = (h) => [...h.matchAll(/(?:app|estimator|activity|qc|review|mmlive|mobile)\.js\?v=\w+/g)].map((m) => m[0]).join();
+const verOf = (h) => [...h.matchAll(/[\w-]+\.js\?v=\w+/g)].map((m) => m[0]).join();
 const look = async () => { try { const h = await (await fetch('index.html', { cache: 'no-cache' })).text(), v = verOf(h); if (!v) return; if (!look.v) { look.v = window.MMVER || v; } if (v !== look.v && app && !app.state.newer) app.setState({ newer: true }); } catch {} };
 ver = ((window.MMVER || '').match(/app\.js\?v=(\w+)/) || [])[1] || ''; look(); setInterval(() => { if (!document.hidden) look(); }, 300000);
 document.addEventListener('visibilitychange', () => { if (document.hidden || !app || !cUser) return; L.sync(); L.flush(); look(); if (Date.now() - last > 3e5) { last = Date.now(); loadAll().then(pull); } });

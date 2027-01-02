@@ -264,15 +264,133 @@ function readStyles(F){
     D:part('dxfs','dxf').map(function(t){var f=(t.match(/<font>[\s\S]*?<\/font>/)||[''])[0],b=(t.match(/<fill>[\s\S]*?<\/fill>/)||[''])[0];return {f:f?font(f):null,bg:b?fill(b,true):''};})};}
 function open(u,edits){
   var F=unzip(u),L=sheetsOf(F),SS=readStrings(F);
-  W={F:F,L:L,S:{},gen:1,ix:{},st:readStyles(F),E:{}};
+  W={F:F,L:L,S:{},gen:1,ix:{},st:readStyles(F),E:{},A:{},O:{},X:{},M:(edits&&edits._)||{}};
   L.forEach(function(s){W.S[s.name]=readSheet(F,s,SS);});
-  Object.keys(edits||{}).forEach(function(s){Object.keys(edits[s]).forEach(function(a){put(s,a,edits[s][a]);});});
+  Object.keys(edits||{}).forEach(function(s){if(s!=='_')Object.keys(edits[s]).forEach(function(a){put(s,a,edits[s][a]);});});
   return W;}
 /* a change: {v:value} or {f:formula}. Kept beside the file, never in it */
-function put(s,a,e){
+function put(s,a,e){if(!W.S[s])return;setC(s,a,e);(W.E[s]=W.E[s]||{})[a]=e;}
+function setC(s,a,e){
   var S=W.S[s];if(!S)return;var c=S.C[a];if(!c){c=S.C[a]={s:0,v:null};var p=sp(a);if(p.r>S.mr)S.mr=p.r;if(p.c>S.mc)S.mc=p.c;}
-  delete c.ast;if(e.f!==undefined){c.f=e.f;}else{delete c.f;c.v=e.v;}
-  (W.E[s]=W.E[s]||{})[a]=e;W.gen++;}
+  delete c.ast;if(e.f!==undefined){c.f=e.f;}else{delete c.f;c.v=e.v;}W.gen++;}
+
+/* ════ THE PLATFORM'S OWN FIGURES ════════════════════════════════════════
+   v135: what the Platform knows is worked out again every time a month is
+   opened and laid over the workbook. It is never saved while the month is
+   open, so it cannot go stale. What somebody typed always wins, nil too, and
+   closing the month writes the figures down for good.
+   W.M  {on, rolled, closed}  kept with the edits, under "_"
+   W.A  {sheet:{cell:{v,k,why}}}  k: p Platform, l same as last month, b carried
+   W.X  every figure the Platform has, used or not, for the list on screen */
+var SUF={'LAZ9999':'LAS','CC0100':'CC0100'};
+function suf(code){return SUF[code]||code.slice(0,3);}
+var SALE={Construction:'1000>100',Fabrication:'1000>120','Laser Cutting':'1000>150','Mining Supplies':'1000>200',Motors:'1000>300',Pumps:'1000>310',TMM:'1000>400','Wear Protection':'1000>500'};
+var BUY={Construction:'2000>100',Fabrication:'2000>110','Laser Cutting':'2000>120','Mining Supplies':'2000>130',Motors:'2000>140',Pumps:'2000>150',TMM:'2000>160','Wear Protection':'2000>200'};
+var HEADS={FABRICATION:'Fabrication','WEAR PROTECTION':'Wear Protection',PUMPS:'Pumps',MOTORS:'Motors',CONSTRUCTION:'Construction','LASER CUTTING MACHINE':'Laser Cutting',TMM:'TMM','MINING SUPPLIES':'Mining Supplies'};
+/* a slip or order on a unit itself goes to the account its words point at */
+var WORDS=[[/diesel|petrol|\bfuel\b|engine oil/i,'3100>140'],[/toll/i,'3100>160'],[/\bppe\b|safety (boot|shoe)|glove|overall|hard ?hat|goggle|earplug/i,'3100>170'],[/clean|detergent|toilet/i,'3100>100'],[/medical|induction/i,'3100>130'],
+  [/courier|transport|freight/i,'2000>400'],[/electric|eskom/i,'3400>110'],[/insur/i,'3700>200'],[/licen[cs]e/i,'3700>300'],[/stationer|printing|cartridge|toner/i,'3700>380'],[/telephone|airtime|cell ?phone/i,'3700>480'],[/accommodation|lodge|guest ?house/i,'3700>260'],[/repair|service|maint|spares?/i,'3100>180']];
+var SAME=['3500>040','3500>050','3700>180','3700>200','4000>100'];   /* rent, insurance and depreciation stay the same from month to month */
+function unitOf(b){var k=normBU(b);return Object.keys(UNITS).filter(function(u){return normBU(u)===k;})[0]||'';}
+function rc(v){return Math.round(v*100)/100;}
+function rowsIx(){
+  if(W.rx)return W.rx;var D=W.S.Datasheet.C,X={};
+  for(var r=7;r<=W.S.Datasheet.mr;r++){var a=D['A'+r]&&D['A'+r].v,u=D['D'+r]&&D['D'+r].v;if(a===null||a===undefined||a==='')continue;a=String(a);var k=a.indexOf('>')>0?u+'|'+a:a;if(!X[k])X[k]=r;}
+  return (W.rx=X);}
+function clientName(ref,txt){var o=findOrder(ref),c=o&&window.SALES&&SALES.clientOf?SALES.clientOf(o):null;return (c&&c.name)||txt||(o&&o.client)||'Client not given';}
+function facts(y,m){
+  var P=y+'-'+String(m).padStart(2,'0'),T={},out={unit:T,left:{}},U=function(u){return T[u]=T[u]||{sale:0,buy:0,lab:0,hrs:0,cl:{},su:{},run:{}};};
+  var add=function(o,k,v){o[k]=(o[k]||0)+v;},lost=function(b,w,v){b=b||'No business unit';var L=out.left[b]=out.left[b]||{};add(L,w,v);};
+  invs.forEach(function(i){if(perOf(i.invoiced_date)!==P)return;var v=num(i.order_val),u=unitOf(i.bu||(findOrder(i.job_ref)||{}).bu);if(!u||!SALE[u])return lost(i.bu,'invoiced',v);U(u).sale+=v;add(U(u).cl,clientName(i.job_ref,i.client),v);});
+  /* the same lines, and the same month, as the Budget tab counts */
+  var buy=function(bu,v,sup,txt,run){var u=unitOf(bu);if(!u)return lost(bu,'bought',v);if(run||u==='Corporate'){var a='3100>120';WORDS.some(function(w){if(w[0].test(txt)){a=w[1];return true;}return false;});if(!rowsIx()[UNITS[u]+'|'+a])a='3100>120';var z=U(u).run[a]=U(u).run[a]||{v:0,su:{}};z.v+=v;add(z.su,sup,v);}else{U(u).buy+=v;add(U(u).su,sup,v);}};
+  plines.forEach(function(l){var v=lineCost(l),d=l.po_date||l.inv_date||'';if(!(v>0)||perOf(d)!==P)return;buy(l.bu||(findOrder(l.job_ref)||{}).bu,v,String(l.supplier||'Supplier not given').trim(),(l.descr||'')+' '+(l.supplier||''),isRunning(l));});
+  handIdx().rows.forEach(function(p){if(perOf(p.ordered)!==P)return;buy(p.bu||(findOrder(p.job_ref)||{}).bu,num(p.amount),String(p.supplier||'Supplier not given').trim(),p.descr||'',false);});
+  if(window.STORES)STORES.moved().forEach(function(x){if(perOf(x.date)!==P||!x.value)return;buy(x.job_ref?(findOrder(x.job_ref)||{}).bu||x.bu:x.bu,x.value,'Own stores','',!x.job_ref);if(out.left.Stock)out.left.Stock.bought-=x.value;});
+  labourIn(y,m-1,'').forEach(function(r){var u=unitOf(r.bu);if(!u)return lost(r.bu,'labour',r.hours*r.rate);U(u).lab+=r.hours*r.rate;U(u).hrs+=r.hours;});
+  return out;}
+function listed(o){return Object.keys(o).filter(function(k){return Math.abs(o[k])>=.5;}).sort(function(a,b){return o[b]-o[a];}).map(function(k){return k+' '+R(o[k]);}).join('; ');}
+/* may this cell be filled? Not over a typed figure, a formula, or, in a
+   workbook that was uploaded, over anything that is already in it */
+function free(s,a){
+  var e=W.E[s]&&W.E[s][a];if(e&&!e.a)return false;if(W.M.rolled)return true;
+  var o=W.O[s]&&W.O[s][a]!==undefined?W.O[s][a]:W.S[s].C[a];return !o||(o.f===undefined&&(o.v===null||o.v===undefined||o.v===0||o.v===''));}
+function auto(s,a,v,k,why,lab){
+  var S=W.S[s];if(!S)return;var c=S.C[a],O=W.O[s]=W.O[s]||{},src=O[a]!==undefined?O[a]:c;
+  if(src&&src.f!==undefined&&!plain(src.f)&&s!=='WIP')return;
+  (W.X[s]=W.X[s]||{})[a]={v:v,k:k,why:why,lab:lab};if(!free(s,a))return;
+  if(O[a]===undefined)O[a]=c?Object.assign({},c):null;
+  setC(s,a,{v:v});(W.A[s]=W.A[s]||{})[a]={v:v,k:k,why:why};}
+function undoAuto(){Object.keys(W.O).forEach(function(s){Object.keys(W.O[s]).forEach(function(a){if(W.E[s]&&W.E[s][a])return;var o=W.O[s][a];if(o){delete o.ast;W.S[s].C[a]=o;}else delete W.S[s].C[a];});});W.O={};W.A={};W.X={};W.gen++;}
+function eomS(y,m){return y+'-'+String(m).padStart(2,'0')+'-'+String(new Date(y,m,0).getDate()).padStart(2,'0');}
+/* what is in an open job at the end of a month, less the part that is invoiced */
+function wipNow(y,m){
+  var to=eomS(y,m),L={},by={},first=function(a){for(var i=0;i<a.length;i++){var d=String(a[i]||'').slice(0,10);if(/^\d{4}-\d\d-\d\d$/.test(d))return d;}return '';};
+  invs.forEach(function(i){if(first([i.invoiced_date])<=to)by[normRef(i.job_ref)]=(by[normRef(i.job_ref)]||0)+num(i.order_val);});
+  var lab={};mx().rows.forEach(function(r){if(r.job_ref&&r.date<=to){var k=normRef(r.job_ref);lab[k]=(lab[k]||0)+r.hours*r.rate;}});
+  orders.forEach(function(o){
+    var k=normRef(o.ref),inv=by[k]||0,val=num(o.order_val);if(!k||o.status==='Cancelled')return;
+    var open=!(o.invoiced&&(inv>0||!invs.some(function(i){return sameRef(i.job_ref,o.ref);})))&&!(val>0&&inv>=val-1),part=open?(val>0?Math.max(0,1-Math.max(0,inv)/val):1):0;
+    var mat=jobLines(o.ref).reduce(function(a,l){return a+(first([l.po_date,l.inv_date,l.created_at])<=to?lineCost(l):0);},0)+handPOs(o.ref).reduce(function(a,p){return a+(first([p.ordered,p.created_at])<=to?num(p.amount):0);},0)+(window.STORES?STORES.onJob(o.ref,to):0);
+    L[k]={o:o,mat:rc(mat*part),lab:rc((lab[k]||0)*part),open:open};});
+  return L;}
+function wipBlocks(){
+  var C=W.S.WIP.C,B=[];
+  for(var r=3;r<=W.S.WIP.mr;r++){var t=C['D'+r]&&String(C['D'+r].v||'').trim().toUpperCase(),u=HEADS[t],q=C['E'+r];if(!u||!q||!q.f)continue;
+    var f=q.f,one=f.match(/^\$?E\$?(\d+)$/);if(one&&C['E'+one[1]])f=C['E'+one[1]].f||'';var z=f.match(/SUM\(E(\d+):E(\d+)\)/),ex=[];f.replace(/\+E(\d+)/g,function(a,n){ex.push(+n);return a;});if(z)B.push({u:u,a:+z[1],b:+z[2],ex:ex});}
+  return B;}
+function fillWip(y,m){
+  if(!W.S.WIP||!W.M.rolled)return;var N=wipNow(y,m),C=W.S.WIP.C,txt=function(r){return C['D'+r]?String(C['D'+r].v===null||C['D'+r].v===undefined?'':C['D'+r].v).trim():'';},seen={};
+  var B=wipBlocks(),mm=function(t){var x=t.match(/MM\s?-?\d{2,6}/i);return x?normRef(x[0].replace(/[\s-]/g,'')):'';};
+  B.forEach(function(b){for(var r=b.a;r<=b.b;r++){var k=mm(txt(r));if(!k||!N[k])continue;
+      auto('WIP','E'+r,seen[k]?0:N[k].open?N[k].mat:0,'p',seen[k]?'The job is on a line above':N[k].open?'Material on the job that is not invoiced yet':'Invoiced, so no longer work in progress',b.u+', '+N[k].o.ref);seen[k]=1;}});
+  B.forEach(function(b){
+    var L=Object.keys(N).filter(function(k){return !seen[k]&&N[k].mat>0&&unitOf(N[k].o.bu)===b.u;}).sort(function(x,z){return N[z].mat-N[x].mat;}),gap=[],lab=0,lr=0;
+    for(var r=b.a;r<=b.b;r++){var e=C['E'+r];if(!txt(r)&&!(e&&(e.f!==undefined||e.v)))gap.push(r);}
+    for(r=b.a;r<=Math.max.apply(null,[b.b].concat(b.ex));r++)if(/^labour$/i.test(txt(r)))lr=r;
+    var over=L.length>gap.length?L.splice(Math.max(0,gap.length-1)):[];
+    L.forEach(function(k,i){auto('WIP','D'+gap[i],N[k].o.ref+' '+(N[k].o.client||'')+(N[k].o.type?' - '+String(N[k].o.type).slice(0,50):''),'p','Open job on the Platform',b.u+', '+N[k].o.ref);auto('WIP','E'+gap[i],N[k].mat,'p','Material on the job that is not invoiced yet',b.u+', '+N[k].o.ref);});
+    var ov=over.reduce(function(a,k){return a+N[k].mat;},0);
+    if(ov&&gap.length){var g0=gap[gap.length-1];auto('WIP','D'+g0,'Other open jobs ('+over.length+')','p','There are more jobs than lines',b.u+', other jobs');auto('WIP','E'+g0,rc(ov),'p',over.map(function(k){return N[k].o.ref;}).join(', '),b.u+', other jobs');}
+    else if(ov)W.noRoom=(W.noRoom||0)+ov;
+    Object.keys(N).forEach(function(k){if(unitOf(N[k].o.bu)===b.u)lab+=N[k].lab;});
+    if(lr&&lab>0)auto('WIP','E'+lr,rc(lab),'p','Hours booked on jobs that are not invoiced yet',b.u+', labour in progress');});
+  for(var r=3;r<=W.S.WIP.mr;r++)if(/^steel stock/i.test(txt(r))&&window.STORES){var v=STORES.valueAt(eomS(y,m));if(v>0)auto('WIP','E'+r,v,'p','Value of the stores at the end of the month','Stock in the stores');}}
+function fill(){
+  W.left={};W.noRoom=0;if(!W.M.on||W.M.closed)return;
+  var d=unser(val('Datasheet','E3')),y=d.y,m=d.m,X=rowsIx(),col=n2c(4+m),prev=m>1?n2c(3+m):'',G=facts(y,m);W.left=G.left;
+  carry();
+  var D=function(u,acc,v,k,why,lab){var r=X[acc.indexOf('>')>0?UNITS[u]+'|'+acc:acc];if(!r)return false;var b=acc.indexOf('>')>0?val('Datasheet','B'+r):lab;auto('Datasheet',col+r,rc(v),k,why,u+', '+(b||acc));return true;};
+  Object.keys(UNITS).forEach(function(u){
+    var t=G.unit[u]||{sale:0,buy:0,lab:0,hrs:0,cl:{},su:{},run:{}},z=suf(UNITS[u]);
+    if(SALE[u]&&t.sale)D(u,SALE[u],-t.sale,'p','Client invoices on the Finance tab');if(BUY[u]&&t.buy)D(u,BUY[u],t.buy,'p','Orders, slips and stores on the unit\u2019s jobs, as on the Budget tab');
+    Object.keys(t.run).forEach(function(a){D(u,a,t.run[a].v,'p','Bought for the unit itself: '+listed(t.run[a].su));});
+    if(t.lab)D(u,'3050>000',t.lab,'p','Hours booked at the labour rates. Payroll has the exact split');
+    if(t.hrs)D(u,'EM020'+z,Math.round(t.hrs*100)/100,'p','Hours booked per day','hours worked');
+    var n=lrates.filter(function(r){return r.active&&unitOf(r.bu)===u;}).length;if(n)D(u,'EM010'+z,n,'p','People on the Labour Rates tab','employees');
+    if(prev)SAME.forEach(function(a){var r=X[UNITS[u]+'|'+a];if(!r||t.run[a])return;var v=val('Datasheet',prev+r);if(typeof v==='number'&&v)D(u,a,v,'l','Same as last month, until somebody changes it');});
+    /* who it was, in the comments of the main page */
+    var M=W.S['Mine Minerals'];if(M)[[SALE[u],t.cl],[BUY[u],t.su]].forEach(function(q){var x=q[0]&&listed(q[1]);if(!x)return;for(var r=9;r<=90;r++)if(M.C['A'+r]&&M.C['A'+r].v===q[0]){auto('Mine Minerals','I'+r,x,'p','Who it was',u+', comment');break;}});});
+  fillWip(y,m);}
+/* the month before can still change while this one is open */
+function carry(){
+  var P=W.prev;if(!P)return;
+  Object.keys(P.D).forEach(function(a){var c=W.S.Datasheet.C[a],v=c&&(c.f===undefined||plain(c.f))?val('Datasheet',a)||0:null;if(typeof v!=='number'||Math.abs(v-P.D[a])<.004)return;auto('Datasheet',a,P.D[a],'b','Changed in '+fdMon(P.p)+' after this month was started',fdMon(P.p));});
+  if(W.S.WIP)Object.keys(P.W).forEach(function(r){var a='F'+r,c=W.S.WIP.C[a],v=c&&typeof val('WIP',a)==='number'?val('WIP',a):0;if(c&&c.f!==undefined&&!plain(c.f)&&!/^\$?G/.test(c.f))return;if(Math.abs(v-P.W[r])>.004)auto('WIP',a,P.W[r],'b','Changed in '+fdMon(P.p)+' after this month was started',fdMon(P.p));});}
+function snap(p){
+  var m=+p.slice(5),D=W.S.Datasheet.C,O={p:p,D:{},W:{}};
+  for(var c=5;c<=4+m;c++)for(var r=7;r<=W.S.Datasheet.mr;r++){var a=n2c(c)+r,q=D[a];if(!q||(q.f!==undefined&&!plain(q.f)))continue;var v=val('Datasheet',a);if(typeof v==='number')O.D[a]=v;}
+  if(W.S.WIP)for(r=3;r<=W.S.WIP.mr;r++){q=W.S.WIP.C['E'+r];if(!q||(q.f!==undefined&&!plain(q.f)))continue;v=val('WIP','E'+r);if(typeof v==='number')O.W[r]=v;}
+  return O;}
+/* a stored pack, ready to read: its file, what was typed, last month, the Platform */
+function parsed(p){var E=p.edits;if(typeof E==='string'){try{E=JSON.parse(E);}catch(x){E={};}}return E||{};}
+function ready(p){
+  var E=parsed(p),M=E._||{},y=+p.period.slice(0,4),m=+p.period.slice(5),q=m>1?y+'-'+String(m-1).padStart(2,'0'):'',b=M.on&&M.rolled&&!M.closed&&q&&list.filter(function(x){return x.period===q;})[0];
+  return (b?dbGetAll('review_packs','id=eq.'+encodeURIComponent(b.id)):Promise.resolve([])).then(function(r){
+    var hold=W,sn=null,x=r&&r[0];if(x)try{open(b64d(x.file),parsed(x));fill();sn=snap(x.period);}catch(e){console.warn('last month:',e&&e.message);}
+    W=hold;open(b64d(p.file),E);W.prev=sn;fill();return W;});}
+function refill(){if(!W||W.M.closed||!W.M.on)return;undoAuto();fill();}
+
 function period(){var v=val('Datasheet','E3');if(typeof v!=='number')return '';var d=unser(v);return d.y+'-'+String(d.m).padStart(2,'0');}
 
 /* ── taking the hidden sheets out ────────────────────────────────────── */
@@ -312,7 +430,7 @@ function strip(u,keep){
 function build(){
   var F={};Object.keys(W.F).forEach(function(p){F[p]=W.F[p];});
   W.L.forEach(function(s){
-    var S=W.S[s.name],E=W.E[s.name]||{},left={},x=txt(F,s.path);Object.keys(E).forEach(function(a){left[a]=1;});
+    var S=W.S[s.name],E=Object.assign({},W.A[s.name],W.E[s.name]),left={},x=txt(F,s.path);Object.keys(E).forEach(function(a){left[a]=1;});
     var body=function(a){
       var c=S.C[a],v=val(s.name,a),t='',o='';
       if(c.f!==undefined)o='<f>'+enx(c.f)+'</f>';
@@ -379,11 +497,11 @@ function grid(s){
   return {S:S,cols:cols,rows:rows,span:span,skip:skip};}
 /* the Datasheet is 2 600 rows: one unit at a time */
 function dsOf(u){
-  var S=W.S.Datasheet,o={},hold=[],r,suf=u==='CC0100'?'CC0100':u.slice(0,3);
+  var S=W.S.Datasheet,o={},hold=[],r,sx=suf(u);
   for(r=1;r<=6;r++)o[r]=1;
   for(r=7;r<=S.mr;r++){var a=S.C['A'+r]&&S.C['A'+r].v,d=S.C['D'+r]&&S.C['D'+r].v;
     if(a===null||a===undefined||a===''){hold.push(r);if(hold.length>3)hold.shift();continue;}
-    a=String(a);var mine=a.indexOf('>')>0?d===u:a.slice(-suf.length)===suf;
+    a=String(a);var mine=a.indexOf('>')>0?d===u:a.slice(-sx.length)===sx;
     if(mine){hold.forEach(function(h){o[h]=1;});o[r]=1;}hold=[];}
   return o;}
 
@@ -455,7 +573,7 @@ function html(s){
       if(o.w||k.indexOf('com')>=0)k.push('wr');if(o.ind)st=';padding-left:'+(10+o.ind*9)+'px';
       if(x.w&&x.c>1||x.c===3&&x.w)past=true;rb=!!o.b.r;
       if(x.c<=stick){k.push('stk');if(r.r>4){k.push('cut');if(x.w.length>22)tip=' title="'+esc(x.w)+'"';}if(x.c===stick)k.push('edge');st+=';left:'+at[x.c]+'px';}
-      if((s==='Datasheet'&&(r.r===5||r.r===6))||(s==='WIP'&&r.r===2)){k.push('stt');st+=';top:'+(r.r===6?28:0)+'px';}if(W.E[s]&&W.E[s][x.q])k.push('rpE');
+      if((s==='Datasheet'&&(r.r===5||r.r===6))||(s==='WIP'&&r.r===2)){k.push('stt');st+=';top:'+(r.r===6?28:0)+'px';}if(W.E[s]&&W.E[s][x.q])k.push('rpE');if(W.M.on&&(x.w!==''||x.c===5||x.c===7)){var mk=mark(s,x.q);if(mk){k.push(mk.c);tip=' title="'+esc(mk.t)+'"';}}
       H+='<td data-a="'+x.q+'"'+(x.z?' colspan="'+x.z.c+'" rowspan="'+x.z.r+'"':'')+tip+' class="'+k.join(' ')+'" style="text-align:'+al+st+'">'+(x.w===''?'':'<span>'+esc(x.w)+'</span>')+'</td>';});
     H+='</tr>';});
   return {h:'<table class="rpT" style="width:'+W0+'px"><colgroup>'+cols.map(function(c){return '<col style="width:'+c.w+'px">';}).join('')+'</colgroup><tbody>'+H+'</tbody></table>',w:W0,cols:cols};}
@@ -636,11 +754,11 @@ function budget(wb,y){
     var bu=budBUFromSheet(n),code=UNITS[bu];if(!code)return;
     var rows=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true,defval:null,range:0}),mc=budMonthCols(rows);if(!mc)return;
     mc=mc.filter(function(x){return +x.p.slice(0,4)===y;});if(mc.length<12)return;
-    var acc={},cost=false,lost=[],suf=code==='CC0100'?'CC0100':code.slice(0,3),T={rev:0,cost:0};
+    var acc={},cost=false,lost=[],sx=suf(code),T={rev:0,cost:0};
     rows.forEach(function(R){
       var k=String(R[0]||'').trim(),d=String(R[3]||'').trim();if(/^cost report/i.test(d))cost=true;
       var V=mc.map(function(x){return budCellNum(R[x.c])||0;}),sum=V.reduce(function(p,q){return p+q;},0);
-      var e=k.match(/^(SA|EM)(\d{3})/);if(e&&!cost){var t=at2[e[1]+e[2]+suf];if(t&&e[1]==='EM')acc[t]=V;return;}
+      var e=k.match(/^(SA|EM)(\d{3})/);if(e&&!cost){var t=at2[e[1]+e[2]+sx];if(t&&e[1]==='EM')acc[t]=V;return;}
       var unitR=String(R[4]||'').trim();
       if(/^\d{4}>\d{3}$/.test(k)){
         var hi=+k.slice(0,4);if((hi<3000)===cost)return;       /* labour shows twice: the cost report is the split one */
@@ -650,7 +768,7 @@ function budget(wb,y){
         var h=nm[code+'|'+norm(d)];if(h){acc[h]=(acc[h]||V.map(function(){return 0;})).map(function(z,i){return z+V[i];});T.cost+=sum;}else lost.push([d,sum]);}});
     /* everything in this unit's budget columns is replaced, so nothing of last year is left in it */
     for(r=7;r<=D.mr;r++){var A=D.C['A'+r]&&D.C['A'+r].v;if(!A)continue;A=String(A);
-      var mine=A.indexOf('>')>0?D.C['D'+r]&&D.C['D'+r].v===code:/^EM/.test(A)&&A.slice(-suf.length)===suf;if(!mine)continue;
+      var mine=A.indexOf('>')>0?D.C['D'+r]&&D.C['D'+r].v===code:/^EM/.test(A)&&A.slice(-sx.length)===sx;if(!mine)continue;
       for(var c=18;c<=29;c++){var q=D.C[n2c(c)+r],v=acc[r]?Math.round(acc[r][c-18]*100)/100:0;
         if(q&&q.f!==undefined&&!plain(q.f))continue;if(!q&&!v)continue;if(!q||q.f!==undefined||(q.v||0)!==v)put('Datasheet',n2c(c)+r,{v:v});}}
     out.push({bu:bu,rev:T.rev,cost:T.cost,lost:lost});});
@@ -675,6 +793,7 @@ function target(s,a,n){
   return {s:'Datasheet',a:A,sg:sg};}
 function edit(td){
   if(!may()||busy||td.querySelector('input,textarea'))return;
+  if(W.M.closed)return toast(fdMon(period())+' is closed. Open it again to change a figure','i');
   var a=td.getAttribute('data-a'),t=target(sheet,a);
   if(!t)return toast('That figure is calculated. Change the lines it adds up','i');
   var c=W.S[t.s].C[t.a]||{v:null},v=c.f!==undefined?val(t.s,t.a):c.v,X=W.st.X[c.s]||{n:''},isD=typeof v==='number'&&/[ymd]/i.test(String(X.n).replace(/"[^"]*"|\[[^\]]*\]/g,''))&&v>20000;
@@ -686,13 +805,21 @@ function edit(td){
   if(!/\bstk\b/.test(td.className))td.style.position='relative';td.appendChild(el);el.focus();el.select();var done=false;
   var end=function(ok){
     if(done)return;done=true;var n=el.value;el.remove();if(!ok||n===was)return;
-    var nv;if(text)nv=n.trim()===''?null:n.trim();else{var q=n.trim().replace(/[R\s\u00a0\u202f]/g,'');if(q==='')nv=0;else{if(/,\d{1,2}$/.test(q))q=q.replace(/\./g,'').replace(',','.');else q=q.replace(/,/g,'');if(!/^-?\d*\.?\d+$/.test(q))return toast('That is not a number','e');nv=+q*t.sg;}}
-    put(t.s,t.a,{v:nv});store('figure changed',sheet+' '+a+(typeof nv==='number'?' = '+R(nv*t.sg):''));paint();};
+    var nv;if(n.trim()===''&&W.X[t.s]&&W.X[t.s][t.a])return restore(t.s,t.a);if(text)nv=n.trim()===''?null:n.trim();else{var q=n.trim().replace(/[R\s\u00a0\u202f]/g,'');if(q==='')nv=0;else{if(/,\d{1,2}$/.test(q))q=q.replace(/\./g,'').replace(',','.');else q=q.replace(/,/g,'');if(!/^-?\d*\.?\d+$/.test(q))return toast('That is not a number','e');nv=+q*t.sg;}}
+    if(W.A[t.s])delete W.A[t.s][t.a];put(t.s,t.a,{v:nv});refill();store('figure changed',sheet+' '+a+(typeof nv==='number'?' = '+R(nv*t.sg):''));paint();};
   el.addEventListener('blur',function(){end(true);});
   el.addEventListener('keydown',function(e){if(e.key==='Escape')end(false);else if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();var tr=td.parentNode,nx=tr.nextElementSibling;end(true);}});}
+function restore(s,a){
+  if(W.E[s])delete W.E[s][a];refill();store('figure back to the Platform\u2019s',s+' '+a);paint();}
+/* who filled a cell that is on screen: a page's figure sits on the Datasheet */
+function mark(s,a){
+  var t=W.T||(W.T={}),k=s+'|'+a;if(!(k in t)){var c=W.S[s].C[a],f=c&&c.f;t[k]=!f?{s:s,a:a}:(/^-?SUMIFS?\(Datasheet!/.test(f)&&/Datasheet!\$?AF:/.test(f))||/^'Mine Minerals'!\$?I\$?\d+$/.test(f)?target(s,a):null;}
+  var z=t[k];if(!z)return null;var A=W.A[z.s]&&W.A[z.s][z.a],X=W.X[z.s]&&W.X[z.s][z.a],e=W.E[z.s]&&W.E[z.s][z.a];
+  if(A)return {c:A.k==='l'?'rpL':'rpA',t:A.why};if(e&&e.a)return {c:e.a==='l'?'rpL':'rpA',t:'Written down when the month was closed'};
+  if(e&&X)return {c:'rpH',t:'Typed by hand. The Platform says '+(typeof X.v==='number'?(z.s==='Datasheet'&&!/^EM/.test(val('Datasheet','A'+z.a.replace(/\D/g,'')))||z.s==='WIP'?R(X.v*(z.sg||1)):String(X.v)):X.v)+'. Clear the cell to go back to it'};return null;}
 var queue=Promise.resolve();
 function store(what,det){
-  var id=cur.id,E=W.E,w=W;say('Saving\u2026');
+  var id=cur.id,E=W.E,w=W;if(Object.keys(W.M).length)E._=W.M;say('Saving\u2026');
   queue=queue.then(function(){
     if(!cur||cur.id!==id)return;var r=+cur.rev||1,b={edits:E,rev:r+1,updated_by:(cUser&&cUser.name)||'',updated_at:new Date().toISOString()};
     return dbPatch('review_packs','id=eq.'+encodeURIComponent(id)+'&rev=eq.'+r,b).then(function(x){
@@ -711,14 +838,14 @@ function load(id){
   return dbGetAll('review_packs','id=eq.'+encodeURIComponent(id)).then(function(r){
     if(loadingId!==id)return;var p=r&&r[0];if(!p)throw new Error('That pack is no longer there');
     return new Promise(function(ok){setTimeout(ok,20);}).then(function(){
-      var E=p.edits;if(typeof E==='string'){try{E=JSON.parse(E);}catch(x){E={};}}
-      open(b64d(p.file),E);delete p.file;cur=p;if(!W.S[sheet])sheet=W.S.Dashboard?'Dashboard':W.L[0].name;frame();});
+      return ready(p);}).then(function(){
+      if(loadingId!==id)return;delete p.file;cur=p;if(!W.S[sheet])sheet=W.S.Dashboard?'Dashboard':W.L[0].name;frame();});
   }).catch(function(e){cur=null;W=null;frame();toast(e.message,'e');});}
 function page(){setTimeout(mount,0);return '<div id="rpRoot"><div class="card"><div class="empty">Opening the review pack\u2026</div></div></div>';}
 function mount(){
   if(!g('rpRoot'))return;
-  if(cur&&W){frame();return refresh().then(function(){var x=list.filter(function(p){return p.id===cur.id;})[0];if(!x||+x.rev!==+cur.rev){if(list[0])load(x?x.id:list[0].id);else{cur=W=null;frame();}}else frame();});}
-  return refresh().then(function(){if(list.length)load(list[0].id);else frame();});}
+  if(cur&&W){refill();frame();return refresh().then(function(){var x=list.filter(function(p){return p.id===cur.id;})[0];if(!x||+x.rev!==+cur.rev){if(list[0])load(x?x.id:list[0].id);else{cur=W=null;frame();}}else frame();});}
+  return refresh().then(function(){if(!list.length)return frame();return next().then(function(){return load(list[0].id);});});}
 function frame(){
   var el=g('rpRoot');if(!el)return;
   if(missing){el.innerHTML='<div class="card"><div class="empty">Run '+SQL+' in Supabase to switch the Review Pack on.</div></div>';return;}
@@ -726,7 +853,10 @@ function frame(){
    +'<span id="rpSay" style="font-size:11px;color:var(--muted)">'+(cur?'Last changed by '+esc(cur.updated_by||cur.created_by||'')+' '+fd(String(cur.updated_at||cur.created_at||'').slice(0,10)):'')+'</span>'
    +(list.length?'<select id="rpSel" style="font:600 12px \'DM Sans\',sans-serif;color:var(--navy);background:#fff;padding:6px 8px;border:1px solid var(--border);border-radius:7px">'+list.map(function(p){return '<option value="'+esc(p.id)+'"'+((cur&&cur.id===p.id)||(!cur&&loadingId===p.id)?' selected':'')+'>'+fdMon(p.period)+'</option>';}).join('')+'</select>':'')
    +(cur?'<button class="btn btn-sm" id="rpXl">&#8595; Excel</button><button class="btn btn-sm" id="rpPdf">&#8595; PDF</button>':'')
+   +(cur&&W&&W.M.on?'<button class="btn btn-sm" id="rpList">Platform figures</button>':'')
+   +(m&&cur&&W?W.M.closed?'<button class="btn btn-sm" id="rpOpen">Open the month again</button>':W.M.on?'<button class="btn btn-sm" id="rpClose">Close the month</button>':'<button class="btn btn-sm" id="rpOn">Fill from the Platform</button>':'')
    +(m&&cur?'<button class="btn btn-sm" id="rpNew">Start a new month</button>':'')+(m?'<button class="btn btn-sm btn-p" id="rpUp">&#8593; Upload a review pack</button>':'')+'</div></div>';
+  if(m&&list.length&&list[0].period.slice(5)==='12'&&list[0].period<td().slice(0,7)&&cur)h+='<div style="background:#fffbeb;border-bottom:1px solid #f0dca6;padding:9px 14px;font-size:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span>'+(+list[0].period.slice(0,4)+1)+' needs its budget workbook once. After that every month starts by itself.</span><button class="btn btn-sm" id="rpYear">Start January</button></div>';
   if(!list.length)h+='<div class="empty" style="line-height:1.8">No review pack yet.<br>'+(m?'Upload the latest monthly review workbook to begin. Every month after that can start from it.':'Hennie has not uploaded one yet.')+'</div>';
   else if(!cur)h+='<div class="empty">Opening '+esc(fdMon((list.filter(function(p){return p.id===loadingId;})[0]||list[0]).period))+'\u2026</div>';
   else h+='<div id="rpTabs" style="display:flex;gap:4px;flex-wrap:wrap;padding:9px 13px;border-bottom:1px solid var(--border)">'+W.L.map(function(s){return '<button class="btn btn-sm rpS'+(s.name===sheet?' btn-p':'')+'" data-s="'+esc(s.name)+'">'+esc(s.name==='Balancesheet'?'Balance Sheet':s.name==='Lasermachine'?'Laser Machine':s.name)+'</button>';}).join('')+'</div>'
@@ -740,14 +870,16 @@ function frame(){
    +'.rpT td.cap{font-size:11px;font-weight:600;color:var(--muted);vertical-align:bottom;padding-bottom:2px}.rpT td.no{font-size:11px;color:var(--muted)}.rpT td.nil{color:#9AACBD}.rpT td.com{font-size:12px;color:#40586E}.rpT td.wr{white-space:normal;overflow-wrap:anywhere}.rpT td.err{color:var(--red)}'
    +'.rpT tr.tot td.ln,.rpT tr.tot td.bl{background:#F4F8FC;font-weight:700;color:var(--navy);border-top:1px solid #C9D8E6;border-bottom:1px solid #C9D8E6}'
    +'.rpT td.pill{font-weight:600;border:2px solid #fff;border-radius:8px;background:#F4F8FC}.rpT td.good{background:#E3F4EA;color:var(--green)}.rpT td.bad{background:#FDE8E8;color:var(--red)}.rpT td.warn{background:#FFF3D6;color:var(--amber)}'
-   +'.rpT td.stk{position:sticky;z-index:3;background:#fff}.rpT td.cut{overflow:hidden;text-overflow:ellipsis}.rpT td.edge{box-shadow:1px 0 0 var(--border)}.rpT td.stt{position:sticky;z-index:4;background:#fff}.rpT td.stt.hd{background:#EAF1F8}.rpT td.stt.stk{z-index:5}.rpT td.stk.hd{background:#EAF1F8}.rpT tr:hover td.ln{background-color:#F7FAFD}.rpCan .rpT td{cursor:pointer}.rpCan .rpT td.n:hover,.rpCan .rpT td.com:hover,.rpCan .rpT td.pill:hover{box-shadow:inset 0 0 0 1px var(--navy3);border-radius:6px}';document.head.appendChild(c);}
+   +'.rpT td.rpA span:after,.rpT td.rpL span:after,.rpT td.rpH span:after{content:"";position:absolute;right:-7px;top:-1px;width:5px;height:5px;border-radius:50%;background:#2B99D4}.rpT td.rpL span:after{background:#E0A030}.rpT td.rpH span:after{background:#58595B}.rpT td.stk{position:sticky;z-index:3;background:#fff}.rpT td.cut{overflow:hidden;text-overflow:ellipsis}.rpT td.edge{box-shadow:1px 0 0 var(--border)}.rpT td.stt{position:sticky;z-index:4;background:#fff}.rpT td.stt.hd{background:#EAF1F8}.rpT td.stt.stk{z-index:5}.rpT td.stk.hd{background:#EAF1F8}.rpT tr:hover td.ln{background-color:#F7FAFD}.rpCan .rpT td{cursor:pointer}.rpCan .rpT td.n:hover,.rpCan .rpT td.com:hover,.rpCan .rpT td.pill:hover{box-shadow:inset 0 0 0 1px var(--navy3);border-radius:6px}';document.head.appendChild(c);}
   if(cur)paint();}
 function paint(){
   var v=g('rpView');if(!v||!W)return;var top=v.scrollTop,left=v.scrollLeft,x=html(sheet),z=Math.max(sheet==='Dashboard'?.78:.84,Math.min(1,(v.clientWidth-30)/x.w));
   v.className=may()?'rpCan':'';v.style.paddingLeft=sheet==='Datasheet'||sheet==='WIP'?'0':'13px';v.innerHTML='<div style="position:relative;zoom:'+z.toFixed(3)+';width:'+x.w+'px">'+x.h+'</div>';drawChart(v.firstChild,sheet);v.scrollTop=top;v.scrollLeft=left;
   var b=g('rpBar'),t='';
   if(sheet==='Datasheet')t='<label>Show <select id="rpUnit" style="font:600 12px \'DM Sans\',sans-serif;color:var(--navy);background:#fff;padding:5px 8px;border:1px solid var(--border);border-radius:7px">'+Object.keys(UNITS).map(function(u){return '<option value="'+UNITS[u]+'"'+(unit===UNITS[u]?' selected':'')+'>'+u+'</option>';}).join('')+'</select></label>';
-  b.innerHTML=t+(may()?'<span>Click a figure or a comment to change it. Totals work themselves out, and every sheet follows.</span>':'<span>Read only. Hennie, Tian and Martin can change it.</span>')+check();}
+  var dot=function(c,x){return '<span style="display:inline-flex;align-items:center;gap:5px"><i style="width:7px;height:7px;border-radius:50%;background:'+c+'"></i>'+x+'</span>';};
+  b.innerHTML=t+(W.M.closed?'<span><b style="color:#276749">Closed</b> by '+esc(W.M.closed.by||'')+' on '+fd(String(W.M.closed.at||'').slice(0,10))+'. The figures no longer move.</span>':W.M.on?dot('#2B99D4','from the Platform')+dot('#E0A030','same as last month, check it')+dot('#58595B','typed by hand'):'')
+   +(W.M.closed?'':may()?'<span>Click a figure or a comment to change it. Totals work themselves out, and every sheet follows.</span>':'<span>Read only. Hennie, Tian and Martin can change it.</span>')+check();}
 /* the pack's budget against the Budget tab */
 function check(){
   var P=period(),L=[];Object.keys(UNITS).forEach(function(u){if(u==='Corporate')return;var s=u==='Laser Cutting'?'Lasermachine':u;if(!W.S[s])return;
@@ -789,6 +921,40 @@ function upload(){
             return refresh().then(function(){return load(r[0].id);});
           }).catch(function(e){b.disabled=false;b.textContent='Upload';toast(e.message,'e');});};
         if(ex){b.disabled=false;b.textContent='Upload';cfm('Replace the '+fdMon(P)+' pack?','There is already one for this month, last changed by '+esc(ex.updated_by||'')+'. Uploading replaces it, with everything typed into it.',go0,'Replace it');}else go0();}).catch(function(e){b.disabled=false;b.textContent='Upload';toast(e.message,'e');});},30);});}
+/* ── closing, and the month that starts by itself ────────────────────── */
+function closeMonth(){
+  var P=period(),L=Object.keys(W.A.Datasheet||{}).filter(function(a){return W.A.Datasheet[a].k==='l';}).length;
+  cfm('Close '+fdMon(P)+'?','The Platform\u2019s figures are written into the pack as they stand now and stop following the Platform.'+(L?' '+L+' figure'+(L===1?' is':'s are')+' still the same as last month.':'')+' It can be opened again.',function(){
+    Object.keys(W.A).forEach(function(s){Object.keys(W.A[s]).forEach(function(a){var x=W.A[s][a];(W.E[s]=W.E[s]||{})[a]={v:x.v,a:x.k};});});W.A={};W.O={};
+    W.M.closed={by:(cUser&&cUser.name)||'',at:new Date().toISOString()};store('month closed',P);frame();toast(fdMon(P)+' is closed','s');},'Close the month');}
+function openMonth(){
+  Object.keys(W.E).forEach(function(s){if(s!=='_')Object.keys(W.E[s]).forEach(function(a){if(W.E[s][a].a)delete W.E[s][a];});});
+  delete W.M.closed;store('month opened again',period());queue=queue.then(function(){return load(cur.id);});}
+function turnOn(){cfm('Fill from the Platform?','Figures that are empty or nil in this pack are filled from Finance, Procurement and Labour. Nothing that is already in the workbook is changed.',function(){W.M.on=1;fill();store('filled from the Platform',period());frame();},'Fill it');}
+function figures(){
+  var L=[];Object.keys(W.X).forEach(function(s){Object.keys(W.X[s]).forEach(function(a){var x=W.X[s][a];if(x.k==='b'||typeof x.v!=='number')return;var sg=s==='Datasheet'&&/^1/.test(String(val(s,'A'+a.replace(/\D/g,''))))?-1:1,now=val(s,a);L.push({s:s,a:a,x:x,sg:sg,now:typeof now==='number'?now*sg:0,pl:x.v*sg,hand:!(W.A[s]&&W.A[s][a]),m:s==='WIP'||String(val(s,'A'+a.replace(/\D/g,''))).indexOf('>')>0});});});
+  L.sort(function(a,b){return (b.hand-a.hand)||((b.x.k==='l')-(a.x.k==='l'))||String(a.x.lab).localeCompare(String(b.x.lab));});
+  var F=function(r,v){return r.m?R(v):String(Math.round(v*10)/10).replace('.',',');},lf=Object.keys(W.left||{}).map(function(b){var x=W.left[b];return Object.keys(x).filter(function(k){return Math.abs(x[k])>=1;}).map(function(k){return b+': '+R(x[k])+' '+k;}).join(', ');}).filter(Boolean);
+  openM('<div class="mtitle">What the Platform has for '+fdMon(period())+'</div>'+(W.M.closed?'<div class="empty">The month is closed. Open it again to see the live figures.</div>':
+   (lf.length?'<div style="background:#fffbeb;border-left:3px solid #C8891A;padding:9px 13px;font-size:12px;line-height:1.6;margin-bottom:10px"><b>Not in the pack, because these units have no page in it:</b> '+esc(lf.join('; '))+'</div>':'')
+   +(W.noRoom?'<div style="background:#fffbeb;border-left:3px solid #C8891A;padding:9px 13px;font-size:12px;margin-bottom:10px">'+R(W.noRoom)+' of work in progress does not fit on the WIP sheet, because there is no empty line left.</div>':'')
+   +'<div style="background:#F4F8FC;border-radius:8px;padding:9px 13px;font-size:12px;line-height:1.6;margin-bottom:10px">The Platform does not hold payroll detail, electricity, leave, overtime, safety, tax or the balance sheet. Those stay to be typed, as before.</div>'
+   +(L.length?'<div class="tw" style="max-height:54vh"><table style="min-width:0;width:100%"><thead><tr><th>Line</th><th class="num">Platform</th><th class="num">In the pack</th><th>Where it comes from</th><th></th></tr></thead><tbody>'+L.map(function(r){return '<tr><td>'+esc(r.x.lab||'')+'</td><td class="num">'+F(r,r.pl)+'</td><td class="num" style="font-weight:600'+(r.hand?';color:#B45309':'')+'">'+F(r,r.now)+'</td><td style="font-size:12px;white-space:normal;min-width:170px">'+esc(r.x.why)+'</td><td>'+(r.hand?may()&&W.E[r.s]&&W.E[r.s][r.a]?'<button class="btn btn-sm rpBk" data-s="'+esc(r.s)+'" data-a="'+r.a+'" title="Use the Platform\u2019s figure">Use this</button>':'<span style="font-size:11px;color:var(--muted)">in the workbook</span>':'')+'</td></tr>';}).join('')+'</tbody></table></div>':'<div class="empty">The Platform has nothing for this month yet.</div>'))
+   +'<div class="mfoot"><button class="btn" id="rgX">Close</button></div>',940);
+  g('rgX').addEventListener('click',closeM);Array.prototype.forEach.call(document.querySelectorAll('.rpBk'),function(b){b.addEventListener('click',function(){restore(b.getAttribute('data-s'),b.getAttribute('data-a'));figures();});});}
+function making(base,q,wb){
+  var hold=W;return ready(base).then(function(){
+    var res,made;try{res=roll(+q.slice(0,4),+q.slice(5),wb);if(wb&&!res.note.length)throw new Error('No '+q.slice(0,4)+' budget was found in that workbook');made=build();}finally{W=hold;}
+    var me=(cUser&&cUser.name)||'';
+    return made.then(function(S){return dbPost('review_packs',{period:q,file_name:base.file_name,file:b64e(S),edits:{_:{on:1,rolled:1}},rev:1,created_by:me,updated_by:me,updated_at:new Date().toISOString()});}).then(function(x){if(!x||!x.length)throw new Error('The new month was not saved');return {id:x[0].id,res:res};});},function(e){W=hold;throw e;});}
+/* the next month starts by itself, up to the one we are in. A new year needs
+   its budget workbook, so that one waits for somebody */
+function next(){
+  var P=list[0]&&list[0].period,now=td().slice(0,7);if(!may()||!P||P>=now||P.slice(5)==='12')return Promise.resolve();
+  var q=P.slice(0,5)+String(+P.slice(5)+1).padStart(2,'0');busy=true;
+  var el=g('rpRoot');if(el)el.innerHTML='<div class="card"><div class="empty">Starting '+fdMon(q)+'\u2026</div></div>';
+  return dbGetAll('review_packs','id=eq.'+encodeURIComponent(list[0].id)).then(function(r){return making(r[0],q,null);}).then(function(){logAudit('review pack started','review pack',q,'by itself, from '+P);toast(fdMon(q)+' started by itself','s');return refresh();}).then(function(){busy=false;return next();})
+    .catch(function(e){busy=false;console.warn('next month:',e&&e.message);return refresh();});}
 function newMonth(){
   var P=period(),y=+P.slice(0,4),m=+P.slice(5)+1;if(m>12){m=1;y++;}var opt='';
   for(var i=0;i<14;i++){var q=y+'-'+String(m).padStart(2,'0');if(!list.some(function(p){return p.period===q;}))opt+='<option value="'+q+'">'+fdMon(q)+'</option>';m++;if(m>12){m=1;y++;}}
@@ -801,11 +967,8 @@ function newMonth(){
     b.disabled=true;b.textContent='Working\u2026';
     (f?readFile(f).then(function(u){return XLSX.read(u,{type:'array',cellDates:true});}):Promise.resolve(null)).then(function(wb){
       return dbGetAll('review_packs','id=eq.'+encodeURIComponent(cur.id)).then(function(r){
-        var base=r[0],E=typeof base.edits==='string'?JSON.parse(base.edits):base.edits,hold=W;open(b64d(base.file),E);
-        try{var res=roll(+q.slice(0,4),+q.slice(5),wb);if(wb&&!res.note.length)throw new Error('No '+q.slice(0,4)+' budget was found in that workbook');}catch(e){W=hold;throw e;}
-        var me=(cUser&&cUser.name)||'',made=build();W=hold;
-        return made.then(function(S){return dbPost('review_packs',{period:q,file_name:base.file_name,file:b64e(S),edits:{},rev:1,created_by:me,updated_by:me,updated_at:new Date().toISOString()});}).then(function(x){
-          if(!x||!x.length)throw new Error('The new month was not saved');logAudit('review pack started','review pack',q,'from '+P+(f?', budget '+f.name:''));
+        return making(r[0],q,wb).then(function(z){
+          var res=z.res,x=[{id:z.id}];logAudit('review pack started','review pack',q,'from '+P+(f?', budget '+f.name:''));
           return refresh().then(function(){return load(x[0].id);}).then(function(){if(res.note.length)told(q,res.note,res.fixes);else closeM();toast(fdMon(q)+' started','s');});});});
     }).catch(function(e){b.disabled=false;b.textContent='Start it';toast(e.message,'e');});});}
 function told(q,N,F){
@@ -827,7 +990,7 @@ function askPdf(){
 document.addEventListener('click',function(e){
   if(!e.target.closest||!g('rpRoot'))return;var b=e.target.closest('.rpS');
   if(b){sheet=b.getAttribute('data-s');document.querySelectorAll('.rpS').forEach(function(x){x.classList.toggle('btn-p',x===b);});var v=g('rpView');v.scrollTop=v.scrollLeft=0;return paint();}
-  if(e.target.closest('#rpUp'))return may()&&upload();if(e.target.closest('#rpNew'))return may()&&newMonth();if(e.target.closest('#rpPdf'))return askPdf();
+  if(e.target.closest('#rpUp'))return may()&&upload();if(e.target.closest('#rpNew')||e.target.closest('#rpYear'))return may()&&newMonth();if(e.target.closest('#rpList'))return figures();if(e.target.closest('#rpClose'))return may()&&closeMonth();if(e.target.closest('#rpOpen'))return may()&&openMonth();if(e.target.closest('#rpOn'))return may()&&turnOn();if(e.target.closest('#rpPdf'))return askPdf();
   if(e.target.closest('#rpXl')){var x=e.target.closest('#rpXl');x.disabled=true;say('Preparing the Excel file\u2026');var nm=fname('xlsx');return setTimeout(function(){Promise.resolve().then(build).then(function(u){save(u,nm,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');say('');}).catch(function(er){say('');toast(er.message,'e');}).then(function(){x.disabled=false;});},30);}
   b=e.target.closest('#rpView td[data-a]');if(b&&may())edit(b);});
 document.addEventListener('change',function(e){if(e.target.id==='rpSel')load(e.target.value);if(e.target.id==='rpUnit'){unit=e.target.value;paint();}});
